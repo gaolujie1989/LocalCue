@@ -1,0 +1,43 @@
+# LocalCue
+
+LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放器采音，在浏览器内生成原文和简体中文字幕。播放器继续以原路径输出声音。
+
+## 使用
+
+1. 在 ScriptCat 导入构建好的 `LocalCue.user.js`，刷新 YouTube 播放页。
+2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
+3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。每项展开 **模型文件** 可看到对应文件，手动导入可分次完成。
+4. 点 **启动字幕**。切换源语言或模型时会重建推理会话。切到仅原文时，可同时关闭翻译以节省内存和算力。
+
+YouTube 优先使用主播放器。其他站点会列出可见的原生 HTML5 视频。有多个播放器时可在设置里选择。模型缓存按站点来源隔离，`www.youtube.com` 和 `m.youtube.com` 各自保存在 IndexedDB。ScriptCat 的语言与模型偏好可跨站点复用。
+
+| 源语言 | 识别 | 中文翻译 |
+| --- | --- | --- |
+| 英语 | SenseVoice 或 Whisper Base | 英语 → 简体中文 |
+| 日语、韩语 | SenseVoice 或 Whisper Base | 源语言 → 英语 → 简体中文 |
+| 德语 | Whisper Base | 德语 → 英语 → 简体中文 |
+| 普通话 | SenseVoice 或 Whisper Base | 显示原文 |
+| 粤语 | SenseVoice | 显示原文 |
+
+首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板会显示可观测的失败原因。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
+
+## 构建与验证
+
+需要 Node.js 22 或更新版本。构建会从固定版本取得 sherpa-onnx 浏览器胶水代码并校验完整性。模型权重由用户按需安装。
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+脚本位于 `dist/LocalCue.user.js`。主脚本、Worker、AudioWorklet 和两套推理的 JavaScript 胶水都在该文件内。
+
+浏览器验证入口为 `tests/browser-run.mjs`。传入 `LOCALCUE_TEST_VIDEO` 指向含英语旁白的本地 WebM，使用 `CHROMIUM` 指定浏览器。通过 `LOCALCUE_TEST_WEIGHTS` 可提供权重，并用 `--whisper` 切换识别引擎。脚本在缓存权重后阻止外部请求并检查输出、拖动、暂停与恢复。使用 `--youtube` 可记录桌面 Chromium 隔离环境下的页面行为。
+
+桌面 Chromium 已验证同源 HTML5 视频的非静音 PCM、SenseVoice 与 Whisper 的英中字幕，加上日语和韩语经英语译中。缓存权重后测试了无外部请求的推理，以及拖动进度、暂停和恢复。
+
+在桌面 Chromium 的隔离执行环境中，YouTube 播放页的 CSP 拦截了 Blob Worker，AudioWorklet 也未能加载。这个实验未运行安卓 Edge 上的 ScriptCat。YouTube 实际音轨和连续 10 分钟的表现仍需真机验收。
+
+模型与运行时许可参见 [SenseVoice 浏览器资源](https://huggingface.co/cormort/sherpa-sensevoice)、[Transformers.js](https://github.com/huggingface/transformers.js) 和 [ONNX Runtime](https://onnxruntime.ai/)。

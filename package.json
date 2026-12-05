@@ -1,0 +1,21 @@
+{
+  "name": "localcue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local bilingual video captions for ScriptCat",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

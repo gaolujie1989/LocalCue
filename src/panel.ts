@@ -1,0 +1,292 @@
+import { deleteModel, hasModel, installModel } from './storage';
+import { languages, selectedModels, translationModels } from './models';
+import type { Cue, Display, Settings } from './protocol';
+
+export const defaults: Settings = { language: 'en', asr: 'sensevoice', translate: true, display: 'dual' };
+
+declare function GM_getValue(key: string, fallback: Settings): unknown;
+declare function GM_setValue(key: string, value: Settings): void;
+
+export function loadSettings(): Settings {
+  try {
+    const saved = (typeof GM_getValue === 'function'
+      ? GM_getValue('localcue-settings', defaults)
+      : JSON.parse(localStorage.getItem('localcue-settings') ?? 'null')) as Partial<Settings> | null;
+    const language = saved?.language && Object.hasOwn(languages, saved.language) ? saved.language : defaults.language;
+    return {
+      language,
+      asr: language === 'de' || (language !== 'yue' && saved?.asr === 'whisper') ? 'whisper' : 'sensevoice',
+      translate: typeof saved?.translate === 'boolean' ? saved.translate : defaults.translate,
+      display: saved?.display === 'original' || saved?.display === 'translated' ? saved.display : defaults.display,
+    };
+  } catch { return { ...defaults }; }
+}
+
+function saveSettings(settings: Settings) {
+  try {
+    if (typeof GM_setValue === 'function') GM_setValue('localcue-settings', settings);
+    else localStorage.setItem('localcue-settings', JSON.stringify(settings));
+  } catch { /* Settings remain active for this page. */ }
+}
+
+type Action = 'probe' | 'start' | 'stop';
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string) {
+  const node = document.createElement(tag);
+  if (value) node.textContent = value;
+  return node;
+}
+
+function button(text: string, action: () => void) {
+  const control = element('button', text);
+  control.type = 'button';
+  control.onclick = action;
+  return control;
+}
+
+function select<T extends string>(title: string, options: [T, string][]) {
+  const label = element('label', title);
+  const control = element('select');
+  for (const [value, text] of options) control.append(new Option(text, value));
+  label.append(control);
+  return { label, control };
+}
+
+const css = `
+:host { all: initial; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.dock { position: fixed; z-index: 2147483646; right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); width: max-content; max-width: min(360px, calc(100vw - 24px)); color: #e9eef5; font: 14px/1.4 system-ui, sans-serif; }
+.box { padding: 12px; max-height: min(64vh, 480px); overflow: auto; border: 1px solid #3a4b61; border-radius: 12px; background: #101a28; box-shadow: 0 6px 20px #0005; margin-bottom: 6px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+button, select { background: #19293e; color: #edf5ff; border: 1px solid #405879; border-radius: 7px; padding: 6px 9px; font: inherit; }
+button { cursor: pointer; }
+button:disabled, select:disabled { opacity: .55; cursor: default; }
+.primary { background: #164a68; border-color: #558baa; }
+label { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 6px; margin-bottom: 8px; }
+select { min-width: 0; width: 100%; }
+.status { display: block; min-height: 1.3em; overflow-wrap: anywhere; }
+.route { color: #b0c7db; margin: 6px 0; }
+.models { display: grid; gap: 9px; margin: 8px 0; }
+.model { border-top: 1px solid #33435b; padding-top: 7px; }
+.model div { margin-bottom: 5px; }
+.model button { margin: 0 4px 0 0; }
+.model details { margin-top: 4px; font-size: 12px; }
+.model a { display: block; color: #a6d1ff; overflow-wrap: anywhere; }
+.captions { position: fixed; z-index: 2147483645; pointer-events: none; display: grid; justify-items: center; transform: translateY(-100%); gap: 3px; text-align: center; font: 600 clamp(14px, 3.8vmin, 28px)/1.35 system-ui, sans-serif; color: #fff; }
+.captions span { background: #000d; padding: 2px 8px; border-radius: 4px; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
+.captions span + span { color: #d8edff; }
+`;
+
+export function createPanel(
+  settings: Settings,
+  onChange: (next: Settings) => void,
+  onAction: (action: Action) => void,
+  onPlayer: (video: HTMLVideoElement) => void,
+) {
+  const host = element('div');
+  host.id = 'localcue';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  shadow.adoptedStyleSheets = [sheet];
+
+  const dock = element('div');
+  dock.className = 'dock';
+  dock.hidden = true;
+  const box = element('div');
+  box.className = 'box';
+  box.hidden = true;
+  const actions = element('div');
+  actions.className = 'actions';
+  const status = element('output', '请选择一个视频。');
+  status.className = 'status';
+  status.setAttribute('aria-live', 'polite');
+  const route = element('div');
+  route.className = 'route';
+  const meter = element('output');
+  meter.className = 'status';
+  const models = element('div');
+  models.className = 'models';
+  const player = select<string>('播放器', []);
+  player.label.hidden = true;
+  const source = select('源语言', Object.entries(languages) as [Settings['language'], string][]);
+  const asr = select<Settings['asr']>('识别模型', [['sensevoice', 'SenseVoice Small'], ['whisper', 'Whisper Base']]);
+  const translation = select('翻译', [['on', '译为简体中文'], ['off', '关闭']]);
+  const layout = select<Display>('显示', [['dual', '双语'], ['original', '仅原文'], ['translated', '仅译文']]);
+  const toggle = button('启动字幕', () => onAction(active ? 'stop' : 'start'));
+  toggle.className = 'primary';
+  actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
+  const probe = button('检测采音', () => onAction('probe'));
+  box.append(player.label, source.label, asr.label, translation.label, layout.label, route, probe, models, status, meter);
+  dock.append(box, actions);
+
+  const captions = element('div');
+  captions.className = 'captions';
+  captions.hidden = true;
+  const original = element('span');
+  const translated = element('span');
+  captions.append(original, translated);
+  shadow.append(dock, captions);
+  document.body.append(host);
+
+  let active = false;
+  let processing = false;
+  let renderVersion = 0;
+  let currentPlayers: HTMLVideoElement[] = [];
+  let shownFor: HTMLVideoElement | undefined;
+
+  function position(video: HTMLVideoElement | undefined) {
+    if (!video || captions.hidden) return;
+    const rect = video.getBoundingClientRect();
+    const left = Math.max(0, rect.left);
+    const right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(innerHeight, rect.bottom);
+    captions.style.visibility = right - left > 30 && bottom - top > 30 ? 'visible' : 'hidden';
+    captions.style.left = left + (right - left) * 0.06 + 'px';
+    captions.style.width = Math.max(0, (right - left) * 0.88) + 'px';
+    captions.style.top = bottom - Math.min(60, (bottom - top) * 0.12) + 'px';
+  }
+
+  function showCaption(cue: Cue | undefined, video: HTMLVideoElement | undefined, display: Display) {
+    shownFor = video;
+    original.textContent = display === 'translated' ? '' : cue?.text ?? '';
+    translated.textContent = display === 'original' ? '' : cue?.translation ?? '';
+    original.hidden = !original.textContent;
+    translated.hidden = !translated.textContent;
+    captions.hidden = original.hidden && translated.hidden;
+    position(video);
+  }
+
+  function message(text: string) { status.textContent = text; }
+
+  async function renderModels() {
+    const version = ++renderVersion;
+    const selected = selectedModels(settings);
+    const translations = translationModels(settings);
+    route.textContent = translations.length === 2
+      ? languages[settings.language] + ' → 英语 → 简体中文'
+      : translations.length ? translations[0].title : '当前仅生成原文字幕';
+    let availability: boolean[];
+    try { availability = await Promise.all(selected.map(hasModel)); }
+    catch (error) { if (version === renderVersion) message(String(error)); return; }
+    if (version !== renderVersion) return;
+    models.replaceChildren();
+    for (const [index, model] of selected.entries()) {
+      const row = element('div');
+      row.className = 'model';
+      row.append(element('div', model.title + (availability[index] ? ' · 已安装' : ' · 未安装')));
+      const fileInput = element('input');
+      fileInput.type = 'file';
+      fileInput.multiple = true;
+      fileInput.hidden = true;
+      const run = async (operation: () => Promise<void>) => {
+        if (processing || active) return;
+        processing = true;
+        refreshControls();
+        try {
+          await operation();
+          message(await hasModel(model) ? model.title + '已安装。' : '缓存已更新。');
+        } catch (error) {
+          message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
+        } finally {
+          processing = false;
+          refreshControls();
+          void renderModels();
+        }
+      };
+      const download = button('下载', () => void run(() => installModel(model, message)));
+      download.disabled = availability[index] || active || processing;
+      const importFiles = button('导入', () => fileInput.click());
+      importFiles.disabled = active || processing;
+      fileInput.onchange = () => {
+        const files = fileInput.files;
+        if (files?.length) void run(() => installModel(model, message, files));
+      };
+      const del = button('删除', () => void run(() => deleteModel(model)));
+      del.disabled = active || processing;
+      const links = element('details');
+      links.append(element('summary', '模型文件'));
+      for (const asset of model.assets) {
+        const link = element('a', asset.name);
+        link.href = asset.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        links.append(link);
+      }
+      row.append(download, importFiles, del, fileInput, links);
+      models.append(row);
+    }
+  }
+
+  function refreshControls() {
+    toggle.disabled = processing;
+    probe.disabled = processing;
+    for (const control of [source.control, asr.control, translation.control, layout.control]) control.disabled = processing;
+    for (const control of models.querySelectorAll('button')) control.disabled = true;
+  }
+
+  function commit(next: Settings) {
+    const changedModels = next.asr !== settings.asr || next.language !== settings.language || next.translate !== settings.translate;
+    settings = next;
+    saveSettings(next);
+    reflectSettings();
+    onChange(next);
+    if (changedModels) void renderModels();
+  }
+
+  function reflectSettings() {
+    source.control.value = settings.language;
+    asr.control.value = settings.asr;
+    asr.control.options[0].disabled = settings.language === 'de';
+    asr.control.options[1].disabled = settings.language === 'yue';
+    translation.control.value = settings.translate ? 'on' : 'off';
+    layout.control.value = settings.display;
+  }
+
+  source.control.onchange = () => {
+    const language = source.control.value as Settings['language'];
+    const engine = language === 'de' ? 'whisper' : language === 'yue' ? 'sensevoice' : settings.asr;
+    commit({ ...settings, language, asr: engine });
+  };
+  asr.control.onchange = () => commit({ ...settings, asr: asr.control.value as Settings['asr'] });
+  translation.control.onchange = () => commit({ ...settings, translate: translation.control.value === 'on' });
+  layout.control.onchange = () => commit({ ...settings, display: layout.control.value as Display });
+  player.control.onchange = () => {
+    const chosen = currentPlayers[Number(player.control.value)];
+    if (chosen) onPlayer(chosen);
+  };
+  reflectSettings();
+  void renderModels();
+
+  return {
+    message, position, showCaption,
+    showSettings() { box.hidden = false; },
+    setMeter(text: string) { meter.textContent = text; },
+    setActive(value: boolean) {
+      active = value;
+      toggle.textContent = active ? '停止字幕' : '启动字幕';
+      refreshControls();
+      void renderModels();
+    },
+    setPlayers(players: HTMLVideoElement[], selected?: HTMLVideoElement) {
+      dock.hidden = !players.length && !active;
+      const changed = players.length !== currentPlayers.length || players.some((video, i) => video !== currentPlayers[i]);
+      currentPlayers = players;
+      player.label.hidden = players.length < 2;
+      if (changed) {
+        player.control.replaceChildren(...players.map((video, index) => {
+          const rect = video.getBoundingClientRect();
+          return new Option('视频 ' + (index + 1) + ' · ' + Math.round(rect.width) + ' × ' + Math.round(rect.height), String(index));
+        }));
+      }
+      if (selected) player.control.value = String(players.indexOf(selected));
+    },
+    moveToFullscreen() {
+      const fullscreen = document.fullscreenElement;
+      (fullscreen instanceof HTMLElement && !(fullscreen instanceof HTMLVideoElement) ? fullscreen : document.body).append(host);
+      position(shownFor);
+    },
+  };
+}
