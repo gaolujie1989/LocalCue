@@ -85,6 +85,7 @@ const launch = () => chromium.launchPersistentContext(profile, {
   executablePath: resolve('localcue-full-browser/chrome-linux64/chrome'),
   args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
   locale: 'en-US',
+  ignoreDefaultArgs: ['--disable-extensions'],
   headless: false,
 });
 
@@ -103,8 +104,11 @@ try {
     console.log('Allowed user scripts', await extensionWorker.evaluate(() => { try { return typeof chrome.userScripts; } catch { return 'undefined'; } }));
   }
   await new Promise(resolve => setTimeout(resolve, 2000));
-  const installed = await context.newPage();
-  await installed.goto(root + '/src/options.html', { waitUntil: 'domcontentloaded' });
+  const configured = context.pages().find(page => page.url().startsWith(root + '/src/options.html'));
+  const opening = configured ? undefined : context.waitForEvent('page', { timeout: 12000 });
+  if (!configured) await extensionWorker.evaluate(() => chrome.runtime.openOptionsPage());
+  const installed = configured ?? await opening;
+  await installed.waitForURL(root + '/src/options.html**', { timeout: 12000 });
   const install = await installed.evaluate(code => chrome.runtime.sendMessage({
     action: 'serviceWorker/script/installByCode',
     data: { uuid: crypto.randomUUID(), code, upsertBy: 'user' },
