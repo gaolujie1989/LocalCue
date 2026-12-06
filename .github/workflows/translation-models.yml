@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   export:
-    if: github.ref == 'refs/heads/models/translation-v1'
+    if: github.ref == 'refs/heads/models/translation-v1' || github.ref == 'refs/heads/models/translation-gpu-v1'
     strategy:
       matrix:
         language: [ja, ko]
@@ -30,7 +30,12 @@ jobs:
         env:
           LANGUAGE: ${{ matrix.language }}
           OMP_NUM_THREADS: '2'
-        run: python scripts/export-translation-models.py --language "$LANGUAGE" --output model-assets/
+        run: |
+          options=()
+          if [[ "$GITHUB_REF_NAME" == models/translation-gpu-v1 ]]; then
+            options+=(--gpu)
+          fi
+          python scripts/export-translation-models.py --language "$LANGUAGE" --output model-assets/ "${options[@]}"
       - uses: actions/upload-artifact@v6
         with:
           name: translation-model-${{ matrix.language }}
@@ -45,7 +50,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: publish-translation-models-v1
+      group: publish-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v7
@@ -56,19 +61,29 @@ jobs:
       - name: Publish the Apache-licensed model files
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: translation-models-v1
         shell: bash
         run: |
+          TAG="${GITHUB_REF_NAME#models/}"
+          if [[ "$TAG" == translation-gpu-v1 ]]; then
+            title="LocalCue WebGPU translation models v1"
+            notes="Q4 WebGPU weights for direct Japanese and Korean to Chinese Marian translation. Upstream: shun89/opus-mt-ja-zh and shun89/opus-mt-ko-zh, licensed Apache-2.0."
+            for language in ja ko; do
+              test -s "model-assets/opus-mt-$language-zh-encoder_model_q4.onnx"
+              test -s "model-assets/opus-mt-$language-zh-decoder_model_merged_q4.onnx"
+            done
+          else
+            title="LocalCue direct translation models v1"
+            notes="Direct Japanese and Korean to Chinese Marian weights, exported to ONNX and quantized to INT8. Upstream: shun89/opus-mt-ja-zh and shun89/opus-mt-ko-zh, licensed Apache-2.0."
+          fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx false; then
             exit 0
           fi
           curl --fail --location --silent --show-error https://www.apache.org/licenses/LICENSE-2.0.txt \
             --output model-assets/APACHE-LICENSE-2.0.txt
-          (cd model-assets && sha256sum opus-*.json opus-*.onnx > SHA256SUMS.txt)
+          (cd model-assets && sha256sum opus-* > SHA256SUMS.txt)
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --latest=false \
-              --target "$GITHUB_SHA" --title "LocalCue direct translation models v1" \
-              --notes 'Direct Japanese and Korean to Chinese Marian weights, exported to ONNX and quantized to INT8. Upstream: shun89/opus-mt-ja-zh and shun89/opus-mt-ko-zh, licensed Apache-2.0.'
+              --target "$GITHUB_SHA" --title "$title" --notes "$notes"
           fi
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" model-assets/* --clobber
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false

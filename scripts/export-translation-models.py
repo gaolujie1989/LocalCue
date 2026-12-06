@@ -8,8 +8,10 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 from urllib.request import urlretrieve
 
+import onnx
 import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
+from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
 from optimum.exporters.onnx import main_export
 from optimum.onnx.graph_transformations import merge_decoders
 from transformers import MarianTokenizer
@@ -34,7 +36,7 @@ TOKENIZER_URL = (
 MODEL_CONFIGS = ("config.json", "generation_config.json", "tokenizer_config.json")
 
 
-def export_model(language, revision, source, work, output, generate_tokenizer):
+def export_model(language, revision, source, work, output, generate_tokenizer, gpu=False):
     name = f"opus-mt-{language}-zh"
     if source is None:
         source = work / name
@@ -59,24 +61,34 @@ def export_model(language, revision, source, work, output, generate_tokenizer):
         trust_remote_code=False,
         local_files_only=True,
     )
-    # Quantize each decoder before merging, so the cached and uncached
-    # branches both use INT8 and the merge can deduplicate their weights.
+    suffix = "q4" if gpu else "quantized"
+    # Quantize both decoder branches before merging to deduplicate the weights.
     for original in ("encoder_model", "decoder_model", "decoder_with_past_model"):
-        quantize_dynamic(
-            str(export / f"{original}.onnx"),
-            str(export / f"{original}_quantized.onnx"),
-            op_types_to_quantize=["MatMul", "Gather"],
-            weight_type=QuantType.QInt8,
-            per_channel=True,
-        )
-    shutil.move(export / "encoder_model_quantized.onnx", output / f"{name}-encoder_model_quantized.onnx")
+        path = export / f"{original}.onnx"
+        quantized = export / f"{original}_{suffix}.onnx"
+        if gpu:
+            quantizer = MatMulNBitsQuantizer(
+                onnx.load(path), algo_config=DefaultWeightOnlyQuantConfig(
+                    block_size=32, is_symmetric=True, op_types_to_quantize=("MatMul",),
+                ),
+            )
+            quantizer.process()
+            quantizer.model.save_model_to_file(quantized, False)
+        else:
+            quantize_dynamic(
+                str(path), str(quantized), op_types_to_quantize=["MatMul", "Gather"],
+                weight_type=QuantType.QInt8, per_channel=True,
+            )
+    shutil.move(export / f"encoder_model_{suffix}.onnx", output / f"{name}-encoder_model_{suffix}.onnx")
     merge_decoders(
-        export / "decoder_model_quantized.onnx",
-        export / "decoder_with_past_model_quantized.onnx",
-        save_path=output / f"{name}-decoder_model_merged_quantized.onnx",
+        export / f"decoder_model_{suffix}.onnx",
+        export / f"decoder_with_past_model_{suffix}.onnx",
+        save_path=output / f"{name}-decoder_model_merged_{suffix}.onnx",
         strict=False,
     )
 
+    if gpu:
+        return
     tokenizer = MarianTokenizer.from_pretrained(source, local_files_only=True)
     tokenizer_json = generate_tokenizer(str(source), tokenizer)
     known_ids = json.loads((source / "vocab.json").read_text(encoding="utf-8"))
@@ -99,12 +111,16 @@ def main():
     parser.add_argument("--language", choices=MODELS, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path)
+    parser.add_argument("--gpu", action="store_true", help="Export WebGPU Q4 weights using the existing tokenizer and configuration.")
     args = parser.parse_args()
 
     torch.set_num_threads(2)
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="localcue-model-") as directory:
         work = Path(directory)
+        if args.gpu:
+            export_model(args.language, MODELS[args.language], args.model_dir, work, args.output, None, gpu=True)
+            return
         exporter = work / "marian.py"
         urlretrieve(TOKENIZER_URL, exporter)
         if sha256(exporter.read_bytes()).hexdigest() != "3269a9140cd96c6417e440e7a9c671cd63dd554823761c4d34339b453c2f80b5":
