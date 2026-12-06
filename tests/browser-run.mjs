@@ -76,9 +76,13 @@ try {
   });
   const urls = youtube
     ? ['https://www.youtube.com/watch?v=jNQXAC9IVRw', 'https://m.youtube.com/watch?v=jNQXAC9IVRw']
-    : bilibili ? ['https://www.bilibili.com/video/BV11dZkYmEdj/'] : [origin];
+    : bilibili ? ['https://www.bilibili.com/zh-Hans/video/BV11dZkYmEdj/'] : [origin];
   for (const url of urls) {
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.goto(url, { waitUntil: bilibili ? 'commit' : 'domcontentloaded', timeout: 30000 });
+    if (bilibili) {
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('video'))
+        .some(video => video.readyState >= 1), null, { timeout: 30000 });
+    }
     if (remote) {
       const session = await context.newCDPSession(page);
       const { frameTree } = await session.send('Page.getFrameTree');

@@ -4,6 +4,8 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 ## 使用
 
+日语、韩语直译和按语言推荐识别模型从 v0.1.2 开始支持。
+
 1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 Bilibili 或 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
 3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。每项展开 **模型文件** 可看到对应文件，手动导入可分次完成。
@@ -40,6 +42,6 @@ GitHub Actions 会在 PR 和 `main` 更新时执行类型检查、测试、构�
 
 桌面 Chromium 已验证同源 HTML5 视频的非静音 PCM、SenseVoice 与 Whisper 的英中字幕，以及日语、韩语直接译中。缓存权重后测试了无外部请求的推理，以及拖动进度、暂停和恢复。
 
-在桌面 Chromium 的隔离执行环境中，YouTube 播放页的 CSP 拦截了 Blob Worker，AudioWorklet 也未能加载。Bilibili 的实际采音结果取决于浏览器能否播放视频并提供有效 PCM。安卓 Edge 上的 ScriptCat 和连续 10 分钟的表现仍需真机验收。
+在桌面 Chromium 的隔离执行环境中，YouTube 播放页的 CSP 拦截了 Blob Worker，AudioWorklet 也未能加载。桌面 Chromium 已在 [Bilibili 公开播放页](https://www.bilibili.com/zh-Hans/video/BV11dZkYmEdj/) 捕获非静音的 16 kHz PCM。安卓 Edge 上的 ScriptCat 和连续 10 分钟的表现仍需真机验收。
 
 模型与运行时许可参见 [SenseVoice 浏览器资源](https://huggingface.co/cormort/sherpa-sensevoice)、[Transformers.js](https://github.com/huggingface/transformers.js) 和 [ONNX Runtime](https://onnxruntime.ai/)。
