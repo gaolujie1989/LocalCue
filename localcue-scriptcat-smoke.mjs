@@ -102,15 +102,14 @@ try {
     if (await allow.getAttribute('aria-pressed') !== 'true') await allow.click();
     console.log('Allowed user scripts', await extensionWorker.evaluate(() => { try { return typeof chrome.userScripts; } catch { return 'undefined'; } }));
   }
-  const installPage = context.waitForEvent('page', { timeout: 10000 });
-  await extensionWorker.evaluate(url => chrome.tabs.create({ url }), root + '/src/install.html?url=' + base + '/probe.user.js');
-  const page = await installPage;
-  await page.getByRole('button', { name: /^Install$/i }).waitFor({ timeout: 10000 }).catch(async error => {
-    console.log('Install page', (await page.locator('body').innerText()).slice(0, 2200));
-    throw error;
-  });
-  await page.getByRole('button', { name: /^Install$/i }).click();
-  await page.waitForTimeout(500);
+  const installed = await context.newPage();
+  await installed.goto(root + '/src/options.html', { waitUntil: 'domcontentloaded' });
+  const install = await installed.evaluate(code => chrome.runtime.sendMessage({
+    action: 'serviceWorker/script/installByCode',
+    data: { uuid: crypto.randomUUID(), code, upsertBy: 'user' },
+  }), source);
+  if (install?.code || !install?.data?.uuid) throw Error('Fixture install failed: ' + JSON.stringify(install));
+  console.log('Fixture registered', install.data.uuid);
   const videoPage = await context.newPage();
   context.on('page', async newPage => {
     if (!newPage.url().startsWith(root)) await newPage.waitForURL(root + '/**', { timeout: 10000 }).catch(() => {});
@@ -118,7 +117,7 @@ try {
     const buttons = newPage.getByRole('button');
     console.log('Permission window', newPage.url(), await newPage.locator('body').innerText().catch(() => ''), await buttons.allTextContents().catch(() => []));
     const permanent = newPage.getByTestId('confirm-duration-permanent');
-    if (await permanent.isVisible()) await permanent.click();
+    if (await permanent.waitFor({ timeout: 4000 }).then(() => true, () => false)) await permanent.click();
     const approve = newPage.getByRole('button', { name: /^(Always Allow|Allow|Permanent Allow|永久允许|允许)$/i }).first();
     if (await approve.isVisible()) await approve.click();
   });
