@@ -1,9 +1,11 @@
 import { deleteModel, installModel, missingModelAssets } from './storage';
 import type { Asset } from './models';
 import {
-  asrErrorRates, asrEvaluationUrl, languages, recommendedAsr, selectedModels, supportsAsr, supportsTranslation, translationModel,
+  allModels, asrErrorRates, asrEvaluationUrl, languages, modelTitle, recommendedAsr, selectedModels,
+  supportsAsr, supportsTranslation, translationModel,
 } from './models';
 import type { Cue, Display, Settings } from './protocol';
+import { openSharedModelCache, type SharedModelCache } from './shared-storage';
 
 export const defaults: Settings = {
   language: 'en', asr: 'sensevoice', asrDevice: 'auto', translate: true, translationDevice: 'auto', display: 'dual',
@@ -75,6 +77,11 @@ select { min-width: 0; width: 100%; }
 .status { display: block; min-height: 1.3em; overflow-wrap: anywhere; }
 .route { color: #b0c7db; margin: 6px 0; }
 .reference { display: block; color: #a6d1ff; font-size: 12px; margin-bottom: 7px; }
+.model-tools { margin-top: 10px; }
+.model-tools details { margin-top: 6px; }
+.model-tools summary { cursor: pointer; }
+.model-tools p, .model-tools ul { margin: 5px 0; }
+.model-tools ul { padding-inline-start: 20px; }
 .models { display: grid; gap: 9px; margin: 8px 0; }
 .model { border-top: 1px solid #33435b; padding-top: 7px; }
 .model div { margin-bottom: 5px; }
@@ -125,6 +132,18 @@ export function createPanel(
   gpuInfo.hidden = true;
   const meter = element('output');
   meter.className = 'status';
+  const modelTools = element('div');
+  modelTools.className = 'model-tools';
+  const downloadAll = button('一键下载全部模型', () => void run(downloadAllModels));
+  downloadAll.disabled = true;
+  const installed = element('details');
+  const installedSummary = element('summary', '已下载模型');
+  const installedList = element('ul');
+  const installedNote = element('p', '正在读取缓存。');
+  const cacheInfo = element('p');
+  installed.append(installedSummary, installedNote, installedList);
+  modelTools.append(downloadAll, element('p', '包括英、日、韩翻译的 CPU 和 WebGPU 版，以及所有识别模型。'),
+    installed, cacheInfo);
   const models = element('div');
   models.className = 'models';
   const player = select<string>('播放器', []);
@@ -137,10 +156,13 @@ export function createPanel(
   const layout = select<Display>('显示', [['dual', '双语'], ['original', '仅原文'], ['translated', '仅译文']]);
   const toggle = button('启动字幕', () => onAction(active ? 'stop' : 'start'));
   toggle.className = 'primary';
-  actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
+  actions.append(toggle, button('设置', () => {
+    if (box.hidden) showSettings();
+    else box.hidden = true;
+  }));
   const probe = button('检测采音', () => onAction('probe'));
   box.append(player.label, source.label, asr.label, asrDevice.label, reference, translation.label, translationDevice.label,
-    layout.label, route, probe, models, status, asrInfo, gpuInfo, meter);
+    layout.label, route, probe, modelTools, status, models, asrInfo, gpuInfo, meter);
   dock.append(box, actions);
 
   const captions = element('div');
@@ -183,58 +205,107 @@ export function createPanel(
 
   function message(text: string) { if (status.textContent !== text) status.textContent = text; }
 
+  async function run(operation: (shared?: SharedModelCache) => Promise<string>) {
+    if (processing || active) return;
+    processing = true;
+    refreshControls();
+    try {
+      message(await operation(await openSharedModelCache()));
+    } catch (error) {
+      message((error as DOMException)?.name === 'QuotaExceededError' ? '模型缓存空间不足。' : String(error));
+    } finally {
+      processing = false;
+      refreshControls();
+      void renderModels();
+    }
+  }
+
+  async function downloadAllModels(shared?: SharedModelCache) {
+    for (const [index, model] of allModels.entries()) {
+      const label = `模型 ${index + 1}/${allModels.length} · ${modelTitle(model)}`;
+      await installModel(model, progress => message(label + ' · ' + progress), undefined, shared);
+    }
+    return shared ? '全部模型已保存到共享缓存，可跨站复用。' : '全部模型已下载并保存到当前站点。';
+  }
+
+  function showSettings() {
+    box.hidden = false;
+    void renderModels();
+  }
+
   async function renderModels() {
     const version = ++renderVersion;
     const selected = selectedModels(settings);
     route.textContent = translationModel(settings)?.title ?? '当前仅生成原文字幕';
     let missing: Asset[][];
-    try { missing = await Promise.all(selected.map(missingModelAssets)); }
-    catch (error) { if (version === renderVersion) message(String(error)); return; }
+    let shared: SharedModelCache | undefined;
+    try {
+      shared = await openSharedModelCache();
+      missing = await Promise.all(allModels.map(model => missingModelAssets(model, shared)));
+    }
+    catch (error) {
+      if (version === renderVersion) {
+        installedSummary.textContent = '已下载模型';
+        installedList.replaceChildren();
+        installedNote.hidden = false;
+        installedNote.textContent = '无法读取模型缓存。可关闭并重开设置重试。';
+        cacheInfo.textContent = '';
+        downloadAll.disabled = true;
+        models.replaceChildren();
+        message(String(error));
+      }
+      return;
+    }
     if (version !== renderVersion) return;
+    cacheInfo.textContent = shared
+      ? '共享缓存 · 同一浏览器中的网站可复用。旧模型可迁移到共享缓存。'
+      : '当前站点缓存 · 脚本猫 Beta 的共享存储可跨站复用。';
+    const installedCount = missing.filter(files => !files.length).length;
+    const sharedModels = shared ? new Set(allModels.filter(model => model.assets.every(shared.has))) : undefined;
+    installedList.replaceChildren(...allModels.flatMap((model, index) => {
+      const savedFiles = model.assets.length - missing[index].length;
+      if (!savedFiles) return [];
+      const state = missing[index].length ? ` · 未完成（${savedFiles}/${model.assets.length}）`
+        : sharedModels ? sharedModels.has(model) ? ' · 可跨站复用' : ' · 仅当前站点' : '';
+      return [element('li', modelTitle(model) + state)];
+    }));
+    installedSummary.textContent = '已下载模型（' + installedCount + '）';
+    installedNote.textContent = '还没有下载模型。';
+    installedNote.hidden = installedList.childElementCount > 0;
+    downloadAll.disabled = active || processing || (sharedModels?.size ?? installedCount) === allModels.length;
+
+    const missingByModel = new Map(allModels.map((model, index) => [model, missing[index]]));
     models.replaceChildren();
-    for (const [index, model] of selected.entries()) {
+    for (const model of selected) {
       const row = element('div');
       row.className = 'model';
-      const available = missing[index].length === 0;
-      const savedFiles = model.assets.length - missing[index].length;
+      const remainingFiles = missingByModel.get(model)!;
+      const available = remainingFiles.length === 0;
+      const migrate = available && sharedModels !== undefined && !sharedModels.has(model);
+      const savedFiles = model.assets.length - remainingFiles.length;
       const label = available ? '已安装' : savedFiles ? `未安装（已保存 ${savedFiles}/${model.assets.length}）` : '未安装';
-      const title = model === translationModel(settings) ? model.title + '（CPU Q8）' : model.title;
-      row.append(element('div', title + ' · ' + label));
+      row.append(element('div', modelTitle(model) + ' · ' + label));
       const fileInput = element('input');
       fileInput.type = 'file';
       fileInput.multiple = true;
       fileInput.hidden = true;
-      const run = async (operation: () => Promise<string>) => {
-        if (processing || active) return;
-        processing = true;
-        refreshControls();
-        try {
-          message(await operation());
-        } catch (error) {
-          message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
-        } finally {
-          processing = false;
-          refreshControls();
-          void renderModels();
-        }
-      };
-      const install = async (files?: FileList) => {
-        await installModel(model, message, files);
-        const remaining = await missingModelAssets(model);
+      const install = async (destination?: SharedModelCache, files?: FileList) => {
+        await installModel(model, message, files, destination);
+        const remaining = await missingModelAssets(model, destination);
         return remaining.length
           ? model.title + '仍缺少 ' + remaining.map(file => file.name).join('、') + '。'
-          : model.title + '已安装。';
+          : model.title + (destination ? '已安装，可跨站复用。' : '已安装。');
       };
-      const download = button('下载', () => void run(() => install()));
-      download.disabled = available || active || processing;
+      const download = button(migrate ? '迁移到共享缓存' : '下载', () => void run(install));
+      download.disabled = (available && !migrate) || active || processing;
       const importFiles = button('导入', () => fileInput.click());
       importFiles.disabled = active || processing;
       fileInput.onchange = () => {
         const files = fileInput.files;
-        if (files?.length) void run(() => install(files));
+        if (files?.length) void run(destination => install(destination, files));
       };
-      const del = button('删除', () => void run(async () => {
-        await deleteModel(model);
+      const del = button('删除', () => void run(async destination => {
+        await deleteModel(model, destination);
         return model.title + '缓存已删除。';
       }));
       del.disabled = active || processing;
@@ -255,6 +326,7 @@ export function createPanel(
   function refreshControls() {
     toggle.disabled = processing;
     probe.disabled = processing;
+    downloadAll.disabled = true;
     for (const control of [source.control, asr.control, layout.control]) control.disabled = processing;
     asrDevice.control.disabled = processing;
     translation.control.disabled = processing || !supportsTranslation(settings.language);
@@ -269,7 +341,7 @@ export function createPanel(
     saveSettings(next);
     reflectSettings();
     onChange(next);
-    if (changedModels) void renderModels();
+    if (changedModels && !box.hidden) void renderModels();
   }
 
   function reflectSettings() {
@@ -309,11 +381,9 @@ export function createPanel(
     if (chosen) onPlayer(chosen);
   };
   reflectSettings();
-  void renderModels();
 
   return {
-    message, position, showCaption,
-    showSettings() { box.hidden = false; },
+    message, position, showCaption, showSettings,
     setMeter(text: string) { if (meter.textContent !== text) meter.textContent = text; },
     setAsrInfo(text: string) {
       asrInfo.textContent = text;
@@ -327,7 +397,7 @@ export function createPanel(
       active = value;
       toggle.textContent = active ? '停止字幕' : '启动字幕';
       refreshControls();
-      void renderModels();
+      if (!box.hidden) void renderModels();
     },
     setPlayers(players: HTMLVideoElement[], selected?: HTMLVideoElement) {
       dock.hidden = !players.length && !active;

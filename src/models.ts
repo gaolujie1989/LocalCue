@@ -109,6 +109,14 @@ const gpuTranslations = {
   en: gpuTranslation(translations.en), ja: gpuTranslation(translations.ja), ko: gpuTranslation(translations.ko),
 };
 
+export const allModels: readonly Model[] = [
+  ort, gpuSense, ...Object.values(gpuTranslations), sense, ...Object.values(translations), whisper,
+];
+
+export function modelTitle(model: Model): string {
+  return Object.values(translations).includes(model) ? model.title + '（CPU Q8）' : model.title;
+}
+
 export const languages: Record<Language, string> = {
   en: '英语', ja: '日语', ko: '韩语', zh: '普通话', yue: '粤语', de: '德语',
 };
