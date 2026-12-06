@@ -8,6 +8,7 @@ import { rate, type AudioChunk, type Cue, type Settings, type WorkerInput, type 
 import { VoiceSegments } from './vad';
 
 const maxSegmentLag = 5;
+const maxTranslationDelay = 12_000;
 const segmentLimit = 4;
 const vad = new VoiceSegments();
 let settings = loadSettings();
@@ -38,6 +39,7 @@ let recognizing = false;
 let translating = false;
 let parallelTranslation = false;
 let cue: Cue | undefined;
+let lastOriginal: { id: number; shownAt: number } | undefined;
 let cueTimeout = 0;
 let activeTrack: TextTrack | undefined;
 const nativeTracks = new WeakMap<HTMLVideoElement, TextTrack>();
@@ -92,7 +94,12 @@ function clearCue() {
 }
 
 function showCue(next: Cue) {
-  if (next.translation && cue?.id !== next.id) return;
+  const now = performance.now();
+  if (next.translation) {
+    if (lastOriginal?.id !== next.id || now - lastOriginal.shownAt > maxTranslationDelay) return;
+  } else {
+    lastOriginal = { id: next.id, shownAt: now };
+  }
   cue = next;
   renderCue();
   window.clearTimeout(cueTimeout);
@@ -104,6 +111,7 @@ function resetTimeline() {
   mediaEnd = undefined;
   pending = [];
   pendingTranslation = undefined;
+  lastOriginal = undefined;
   lagUntil = 0;
   vad.reset();
   clearCue();
