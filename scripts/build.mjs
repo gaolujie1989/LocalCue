@@ -136,6 +136,7 @@ const metadata = `// ==UserScript==
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        CAT.agent.opfs
 // @connect      huggingface.co
 // @connect      hf.co
 // @connect      cdn.jsdelivr.net

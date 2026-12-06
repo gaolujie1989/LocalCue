@@ -51,7 +51,7 @@ export async function loadTranslation(settings: Settings, report: (message: stri
       }
     };
   }
-  const reason = !gpu ? '' : gpuInstalled ? '当前浏览器无法创建 WebGPU 设备。' : '当前站点未安装 WebGPU 翻译模型。';
+  const reason = !gpu ? '' : gpuInstalled ? '当前浏览器无法创建 WebGPU 设备。' : '尚未安装 WebGPU 翻译模型。';
   if (!cpuInstalled && gpu && !gpuInstalled) throw new Error('请安装 WebGPU Q4 或 CPU Q8 翻译模型。');
   return await openCpu(reason);
 }

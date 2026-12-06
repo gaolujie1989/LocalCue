@@ -1,8 +1,20 @@
 import type { Asset, Model } from './models';
+import { readModelFile, serveModelCache, type ModelCacheConnection } from './model-cache-port';
+import type { SharedModelCache } from './shared-storage';
 
 const databaseName = 'localcue-models';
 const storeName = 'files';
 let database: Promise<IDBDatabase> | undefined;
+let sharedConnection: ModelCacheConnection | undefined;
+
+export function useSharedModelCache(connection: ModelCacheConnection | undefined) {
+  sharedConnection = connection;
+}
+
+export function relaySharedModelCache() {
+  const connection = sharedConnection;
+  if (connection) return serveModelCache(connection.keys, key => readModelFile(connection, key));
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -41,8 +53,20 @@ async function write(operation: (store: IDBObjectStore) => void): Promise<void> 
   });
 }
 
-export function readAsset(key: string): Promise<Blob | undefined> {
+function readSiteAsset(key: string): Promise<Blob | undefined> {
   return read(store => store.get(key));
+}
+
+export async function readAsset(key: string): Promise<Blob | undefined> {
+  if (sharedConnection?.keys.includes(key)) {
+    try { return await readModelFile(sharedConnection, key); }
+    catch (error) {
+      const local = await readSiteAsset(key);
+      if (local) return local;
+      throw error;
+    }
+  }
+  return readSiteAsset(key);
 }
 
 export async function requireAsset(asset: Asset): Promise<Blob> {
@@ -52,16 +76,17 @@ export async function requireAsset(asset: Asset): Promise<Blob> {
   return file;
 }
 
-async function hasAsset(asset: Asset) {
+async function hasSiteAsset(asset: Asset) {
   if (asset.bytes !== undefined) {
-    const file = await readAsset(asset.key);
+    const file = await readSiteAsset(asset.key);
     return file?.size === asset.bytes && await matchesContentPrefix(asset, file);
   }
   return await read(store => store.count(asset.key)) > 0;
 }
 
-export async function missingModelAssets(model: Model): Promise<Asset[]> {
-  const available = await Promise.all(model.assets.map(hasAsset));
+export async function missingModelAssets(model: Model, shared?: SharedModelCache): Promise<Asset[]> {
+  const available = await Promise.all(model.assets.map(asset =>
+    shared?.has(asset) || sharedConnection?.keys.includes(asset.key) || hasSiteAsset(asset)));
   return model.assets.filter((_, index) => !available[index]);
 }
 
@@ -69,7 +94,8 @@ export async function hasModel(model: Model): Promise<boolean> {
   return (await missingModelAssets(model)).length === 0;
 }
 
-export async function deleteModel(model: Model): Promise<void> {
+export async function deleteModel(model: Model, shared?: SharedModelCache): Promise<void> {
+  for (const asset of model.assets) await shared?.remove(asset);
   await write(store => { model.assets.forEach(file => store.delete(file.key)); });
 }
 
@@ -166,16 +192,23 @@ async function checkFile(asset: Asset, file: Blob) {
   }
 }
 
-export async function installModel(model: Model, report: (message: string) => void, files?: FileList): Promise<void> {
+export async function installModel(
+  model: Model, report: (message: string) => void, files?: FileList, shared?: SharedModelCache,
+): Promise<void> {
   const imports = new Map(Array.from(files ?? [], file => [file.name, file]));
   if (files && (!imports.size || Array.from(imports).some(([name]) => !model.assets.some(asset => asset.name === name)))) {
     throw new Error('请选择这个模型对应的文件。');
   }
   for (const [index, asset] of model.assets.entries()) {
     if (files && !imports.has(asset.name)) continue;
-    if (!files && await hasAsset(asset)) continue;
+    const siteCached = !files && await hasSiteAsset(asset);
+    if (!files && (shared?.has(asset) || (!shared && siteCached))) continue;
     const label = '文件 ' + (index + 1) + '/' + model.assets.length + ' · ' + asset.name;
-    let file: Blob | undefined = imports.get(asset.name);
+    let file: Blob | undefined = imports.get(asset.name) ?? (siteCached ? await readSiteAsset(asset.key) : undefined);
+    if (file && siteCached) {
+      try { await checkFile(asset, file); }
+      catch { file = undefined; }
+    }
     if (!file) {
       report('正在下载 ' + label);
       try {
@@ -189,12 +222,15 @@ export async function installModel(model: Model, report: (message: string) => vo
     }
     report('正在校验 ' + label);
     await checkFile(asset, file);
-    report('正在保存到当前站点 · ' + label);
-    try { await write(store => { store.put(file, asset.key); }); }
+    report((shared ? '正在保存到共享缓存 · ' : '正在保存到当前站点 · ') + label);
+    try {
+      if (shared) await shared.write(asset, file);
+      else await write(store => { store.put(file, asset.key); });
+    }
     catch (error) {
       if ((error as DOMException)?.name === 'QuotaExceededError') throw error;
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error('写入站点缓存失败。' + label + ' · ' + reason);
+      throw new Error('写入模型缓存失败。' + label + ' · ' + reason);
     }
   }
 }
