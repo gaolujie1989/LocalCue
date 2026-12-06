@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 
 const result = await build({ entryPoints: ['src/models.ts'], bundle: true, write: false, format: 'esm' });
-const { asrErrorRates, gpuTranslationModel, recommendedAsr, selectedModels, translationModel, supportsAsr } =
+const { allModels, asrErrorRates, gpuTranslationModel, languages, recommendedAsr, selectedModels, translationModel, supportsAsr } =
   await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
 
 test('each of the three translation languages selects just its direct Chinese model', () => {
@@ -39,4 +39,13 @@ test('original-only settings do not install any translation model', () => {
   assert.equal(recommendedAsr('de'), 'whisper');
   assert.equal(supportsAsr('whisper', 'yue'), false);
   assert.equal(translationModel({ language: 'ja', asr: 'sensevoice', translate: false, display: 'dual' }), undefined);
+});
+
+test('the bulk download includes each supported model and runtime once', () => {
+  const models = Object.keys(languages).flatMap(language => selectedModels({
+    language, asr: recommendedAsr(language), asrDevice: 'auto', translate: true,
+    translationDevice: 'auto', display: 'dual',
+  }));
+  assert.deepEqual(new Set(allModels), new Set(models));
+  assert.equal(new Set(allModels.map(model => model.id)).size, allModels.length);
 });

@@ -1,7 +1,8 @@
 import { deleteModel, installModel, missingModelAssets } from './storage';
 import type { Asset } from './models';
 import {
-  asrErrorRates, asrEvaluationUrl, languages, recommendedAsr, selectedModels, supportsAsr, supportsTranslation, translationModel,
+  allModels, asrErrorRates, asrEvaluationUrl, languages, modelTitle, recommendedAsr, selectedModels,
+  supportsAsr, supportsTranslation, translationModel,
 } from './models';
 import type { Cue, Display, Settings } from './protocol';
 
@@ -75,6 +76,11 @@ select { min-width: 0; width: 100%; }
 .status { display: block; min-height: 1.3em; overflow-wrap: anywhere; }
 .route { color: #b0c7db; margin: 6px 0; }
 .reference { display: block; color: #a6d1ff; font-size: 12px; margin-bottom: 7px; }
+.model-tools { margin-top: 10px; }
+.model-tools details { margin-top: 6px; }
+.model-tools summary { cursor: pointer; }
+.model-tools p, .model-tools ul { margin: 5px 0; }
+.model-tools ul { padding-inline-start: 20px; }
 .models { display: grid; gap: 9px; margin: 8px 0; }
 .model { border-top: 1px solid #33435b; padding-top: 7px; }
 .model div { margin-bottom: 5px; }
@@ -125,6 +131,17 @@ export function createPanel(
   gpuInfo.hidden = true;
   const meter = element('output');
   meter.className = 'status';
+  const modelTools = element('div');
+  modelTools.className = 'model-tools';
+  const downloadAll = button('一键下载全部模型', () => void run(downloadAllModels));
+  downloadAll.disabled = true;
+  const installed = element('details');
+  const installedSummary = element('summary', '已下载模型');
+  const installedList = element('ul');
+  const installedNote = element('p', '正在读取缓存。');
+  installed.append(installedSummary, installedNote, installedList);
+  modelTools.append(downloadAll, element('p', '包括英、日、韩翻译的 CPU 和 WebGPU 版，以及所有识别模型。'),
+    installed, element('p', '模型保存在当前站点的浏览器缓存中，重新打开页面可复用。'));
   const models = element('div');
   models.className = 'models';
   const player = select<string>('播放器', []);
@@ -137,10 +154,13 @@ export function createPanel(
   const layout = select<Display>('显示', [['dual', '双语'], ['original', '仅原文'], ['translated', '仅译文']]);
   const toggle = button('启动字幕', () => onAction(active ? 'stop' : 'start'));
   toggle.className = 'primary';
-  actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
+  actions.append(toggle, button('设置', () => {
+    if (box.hidden) showSettings();
+    else box.hidden = true;
+  }));
   const probe = button('检测采音', () => onAction('probe'));
   box.append(player.label, source.label, asr.label, asrDevice.label, reference, translation.label, translationDevice.label,
-    layout.label, route, probe, models, status, asrInfo, gpuInfo, meter);
+    layout.label, route, probe, modelTools, status, models, asrInfo, gpuInfo, meter);
   dock.append(box, actions);
 
   const captions = element('div');
@@ -183,41 +203,78 @@ export function createPanel(
 
   function message(text: string) { if (status.textContent !== text) status.textContent = text; }
 
+  async function run(operation: () => Promise<string>) {
+    if (processing || active) return;
+    processing = true;
+    refreshControls();
+    try {
+      message(await operation());
+    } catch (error) {
+      message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
+    } finally {
+      processing = false;
+      refreshControls();
+      void renderModels();
+    }
+  }
+
+  async function downloadAllModels() {
+    for (const [index, model] of allModels.entries()) {
+      const label = `模型 ${index + 1}/${allModels.length} · ${modelTitle(model)}`;
+      await installModel(model, progress => message(label + ' · ' + progress));
+    }
+    return '全部模型已下载并保存到当前站点。';
+  }
+
+  function showSettings() {
+    box.hidden = false;
+    void renderModels();
+  }
+
   async function renderModels() {
     const version = ++renderVersion;
     const selected = selectedModels(settings);
     route.textContent = translationModel(settings)?.title ?? '当前仅生成原文字幕';
     let missing: Asset[][];
-    try { missing = await Promise.all(selected.map(missingModelAssets)); }
-    catch (error) { if (version === renderVersion) message(String(error)); return; }
+    try { missing = await Promise.all(allModels.map(missingModelAssets)); }
+    catch (error) {
+      if (version === renderVersion) {
+        installedSummary.textContent = '已下载模型';
+        installedList.replaceChildren();
+        installedNote.hidden = false;
+        installedNote.textContent = '无法读取当前站点的模型缓存。';
+        downloadAll.disabled = true;
+        message(String(error));
+      }
+      return;
+    }
     if (version !== renderVersion) return;
+    const installedCount = missing.filter(files => !files.length).length;
+    installedList.replaceChildren(...allModels.flatMap((model, index) => {
+      const savedFiles = model.assets.length - missing[index].length;
+      if (!savedFiles) return [];
+      const state = missing[index].length ? ` · 未完成（${savedFiles}/${model.assets.length}）` : '';
+      return [element('li', modelTitle(model) + state)];
+    }));
+    installedSummary.textContent = '已下载模型（' + installedCount + '）';
+    installedNote.textContent = '当前站点还没有下载模型。';
+    installedNote.hidden = installedList.childElementCount > 0;
+    downloadAll.disabled = active || processing || installedCount === allModels.length;
+
+    const missingByModel = new Map(allModels.map((model, index) => [model, missing[index]]));
     models.replaceChildren();
-    for (const [index, model] of selected.entries()) {
+    for (const model of selected) {
       const row = element('div');
       row.className = 'model';
-      const available = missing[index].length === 0;
-      const savedFiles = model.assets.length - missing[index].length;
+      const remainingFiles = missingByModel.get(model)!;
+      const available = remainingFiles.length === 0;
+      const savedFiles = model.assets.length - remainingFiles.length;
       const label = available ? '已安装' : savedFiles ? `未安装（已保存 ${savedFiles}/${model.assets.length}）` : '未安装';
-      const title = model === translationModel(settings) ? model.title + '（CPU Q8）' : model.title;
-      row.append(element('div', title + ' · ' + label));
+      row.append(element('div', modelTitle(model) + ' · ' + label));
       const fileInput = element('input');
       fileInput.type = 'file';
       fileInput.multiple = true;
       fileInput.hidden = true;
-      const run = async (operation: () => Promise<string>) => {
-        if (processing || active) return;
-        processing = true;
-        refreshControls();
-        try {
-          message(await operation());
-        } catch (error) {
-          message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
-        } finally {
-          processing = false;
-          refreshControls();
-          void renderModels();
-        }
-      };
       const install = async (files?: FileList) => {
         await installModel(model, message, files);
         const remaining = await missingModelAssets(model);
@@ -255,6 +312,7 @@ export function createPanel(
   function refreshControls() {
     toggle.disabled = processing;
     probe.disabled = processing;
+    downloadAll.disabled = true;
     for (const control of [source.control, asr.control, layout.control]) control.disabled = processing;
     asrDevice.control.disabled = processing;
     translation.control.disabled = processing || !supportsTranslation(settings.language);
@@ -269,7 +327,7 @@ export function createPanel(
     saveSettings(next);
     reflectSettings();
     onChange(next);
-    if (changedModels) void renderModels();
+    if (changedModels && !box.hidden) void renderModels();
   }
 
   function reflectSettings() {
@@ -309,11 +367,9 @@ export function createPanel(
     if (chosen) onPlayer(chosen);
   };
   reflectSettings();
-  void renderModels();
 
   return {
-    message, position, showCaption,
-    showSettings() { box.hidden = false; },
+    message, position, showCaption, showSettings,
     setMeter(text: string) { if (meter.textContent !== text) meter.textContent = text; },
     setAsrInfo(text: string) {
       asrInfo.textContent = text;
@@ -327,7 +383,7 @@ export function createPanel(
       active = value;
       toggle.textContent = active ? '停止字幕' : '启动字幕';
       refreshControls();
-      void renderModels();
+      if (!box.hidden) void renderModels();
     },
     setPlayers(players: HTMLVideoElement[], selected?: HTMLVideoElement) {
       dock.hidden = !players.length && !active;
