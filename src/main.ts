@@ -1,6 +1,6 @@
 import workerCode from 'inline:worker';
 import { blobScript, errorText, openCapture, type CaptureState } from './capture';
-import { selectedModels, translationModel } from './models';
+import { recognitionModels, translationModel } from './models';
 import { createPanel, loadSettings } from './panel';
 import { findPlayers, isAd, playerIdentity } from './players';
 import { measurePcm } from './probe';
@@ -35,7 +35,9 @@ let lagUntil = 0;
 let mediaEnd: number | undefined;
 let pending: AudioChunk[] = [];
 let pendingTranslation: Cue | undefined;
-let awaiting = false;
+let recognizing = false;
+let translating = false;
+let parallelTranslation = false;
 let cue: Cue | undefined;
 let cueTimeout = 0;
 let activeTrack: TextTrack | undefined;
@@ -126,7 +128,9 @@ function releaseWorker() {
   workerProblem = '';
   translationError = '';
   modelState = 'idle';
-  awaiting = false;
+  recognizing = false;
+  translating = false;
+  parallelTranslation = false;
   pending = [];
   pendingTranslation = undefined;
 }
@@ -168,6 +172,8 @@ function reportProbe() {
 function failTranslation(reason: string) {
   translationError = '翻译已停止。原文字幕继续运行。' + reason;
   pendingTranslation = undefined;
+  panel.setGpuInfo('');
+  panel.showSettings();
   panel.message(translationError);
   renderCue();
 }
@@ -191,7 +197,10 @@ function ensureWorker() {
       if (mode === 'probe') reportProbe();
       maybeLoad();
     } else if (data.type === 'gpu') {
-      panel.setGpuInfo((data.available ? 'WebGPU 可创建 GPU 设备' : 'WebGPU 无法创建 GPU 设备') + ' · 当前使用 CPU WASM');
+      panel.setGpuInfo(data.available ? 'WebGPU 可创建 GPU 设备。' : 'WebGPU 无法创建 GPU 设备。');
+    } else if (data.type === 'translation-backend') {
+      parallelTranslation = data.parallel;
+      panel.setGpuInfo(data.message);
     } else if (data.type === 'ready') {
       modelState = 'ready';
       panel.message(translationError || '本地字幕运行中。');
@@ -200,7 +209,8 @@ function ensureWorker() {
     } else if (data.type === 'translation-error') {
       failTranslation(data.message);
     } else if (data.type === 'asr-result' || data.type === 'translation-result') {
-      awaiting = false;
+      if (data.type === 'asr-result') recognizing = false;
+      else translating = false;
       if (data.type === 'translation-result' && data.error !== undefined) failTranslation(data.error);
       if (data.generation === generation && data.cue) {
         showCue(data.cue);
@@ -225,7 +235,8 @@ function enqueue(segment?: AudioChunk) {
 }
 
 function sendNext() {
-  if (awaiting || !worker || modelState !== 'ready') return;
+  if (recognizing || !worker || modelState !== 'ready') return;
+  if (translating && !parallelTranslation) return;
   // Only complete speech segments queue while the worker is running inference.
   // A slow translation gives way to any newer audio waiting for recognition.
   const position = attached?.currentTime ?? 0;
@@ -235,14 +246,15 @@ function sendNext() {
   }
   const segment = pending.shift();
   if (segment) {
-    awaiting = true;
+    recognizing = true;
     tell({ type: 'transcribe', generation, segment }, [segment.pcm.buffer as ArrayBuffer]);
     return;
   }
+  if (translating) return;
   const original = pendingTranslation;
   pendingTranslation = undefined;
   if (original && cue?.id === original.id) {
-    awaiting = true;
+    translating = true;
     tell({ type: 'translate', generation, cue: original });
   }
 }
@@ -251,23 +263,17 @@ function maybeLoad() {
   if (mode !== 'subtitles' || !wasmOK || !lastSound || modelState !== 'idle') return;
   modelState = 'checking';
   const current = worker;
-  const models = selectedModels(settings);
+  const models = recognitionModels(settings);
   void Promise.all(models.map(hasModel)).then(available => {
     if (worker !== current) return;
     const missing = models.filter((_, index) => !available[index]);
     if (missing.length) {
-      const required = missing.filter(model => model.id === settings.asr || model.id === 'Xenova/whisper-base' ||
-        (model.id === 'ort' && settings.asr === 'whisper'));
-      if (required.length) {
-        fail('请先安装 ' + missing.map(model => model.title).join('、') + '。');
-        return;
-      }
-      translationError = '本地原文字幕运行中。缺少 ' + missing.map(model => model.title).join('、') + '。';
-      panel.showSettings();
+      fail('请先安装 ' + missing.map(model => model.title).join('、') + '。');
+      return;
     }
     modelState = 'loading';
     panel.message('正在从本机缓存加载模型。');
-    tell({ type: 'load', settings: missing.length ? { ...settings, translate: false } : settings });
+    tell({ type: 'load', settings });
   }).catch(error => { if (worker === current) fail('读取模型缓存失败。' + errorText(error)); });
 }
 
@@ -366,7 +372,8 @@ function start(action: 'probe' | 'subtitles') {
 }
 
 function onSettings(next: Settings) {
-  const modelsChanged = next.asr !== settings.asr || next.language !== settings.language || next.translate !== settings.translate;
+  const modelsChanged = next.asr !== settings.asr || next.language !== settings.language ||
+    next.translate !== settings.translate || next.translationDevice !== settings.translationDevice;
   settings = next;
   if (modelsChanged && mode === 'subtitles') start('subtitles');
   else renderCue();

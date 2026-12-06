@@ -15,3 +15,7 @@ declare module 'inline:sherpa' {
   }
   export function startSherpa(wasm: ArrayBuffer, data: ArrayBuffer, language: string): Promise<Recognizer>;
 }
+declare module 'inline:translation-worker' {
+  const source: string;
+  export default source;
+}

@@ -5,7 +5,7 @@ import {
 } from './models';
 import type { Cue, Display, Settings } from './protocol';
 
-export const defaults: Settings = { language: 'en', asr: 'sensevoice', translate: true, display: 'dual' };
+export const defaults: Settings = { language: 'en', asr: 'sensevoice', translate: true, translationDevice: 'auto', display: 'dual' };
 
 declare function GM_getValue(key: string, fallback: Settings): unknown;
 declare function GM_setValue(key: string, value: Settings): void;
@@ -20,6 +20,7 @@ export function loadSettings(): Settings {
       language,
       asr: (saved?.asr === 'sensevoice' || saved?.asr === 'whisper') && supportsAsr(saved.asr, language) ? saved.asr : recommendedAsr(language),
       translate: typeof saved?.translate === 'boolean' ? saved.translate : defaults.translate,
+      translationDevice: saved?.translationDevice === 'wasm' ? 'wasm' : defaults.translationDevice,
       display: saved?.display === 'original' || saved?.display === 'translated' ? saved.display : defaults.display,
     };
   } catch { return { ...defaults }; }
@@ -125,12 +126,13 @@ export function createPanel(
   const source = select('源语言', Object.entries(languages) as [Settings['language'], string][]);
   const asr = select<Settings['asr']>('识别模型', [['sensevoice', 'SenseVoice Small'], ['whisper', 'Whisper Base']]);
   const translation = select('翻译', [['on', '译为简体中文'], ['off', '关闭']]);
+  const translationDevice = select<Settings['translationDevice']>('翻译后端', [['auto', '自动（优先 WebGPU）'], ['wasm', 'CPU WASM']]);
   const layout = select<Display>('显示', [['dual', '双语'], ['original', '仅原文'], ['translated', '仅译文']]);
   const toggle = button('启动字幕', () => onAction(active ? 'stop' : 'start'));
   toggle.className = 'primary';
   actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
   const probe = button('检测采音', () => onAction('probe'));
-  box.append(player.label, source.label, asr.label, reference, translation.label, layout.label, route, probe, models, status, gpuInfo, meter);
+  box.append(player.label, source.label, asr.label, reference, translation.label, translationDevice.label, layout.label, route, probe, models, status, gpuInfo, meter);
   dock.append(box, actions);
 
   const captions = element('div');
@@ -188,7 +190,8 @@ export function createPanel(
       const available = missing[index].length === 0;
       const savedFiles = model.assets.length - missing[index].length;
       const label = available ? '已安装' : savedFiles ? `未安装（已保存 ${savedFiles}/${model.assets.length}）` : '未安装';
-      row.append(element('div', model.title + ' · ' + label));
+      const title = model === translationModel(settings) ? model.title + '（CPU Q8）' : model.title;
+      row.append(element('div', title + ' · ' + label));
       const fileInput = element('input');
       fileInput.type = 'file';
       fileInput.multiple = true;
@@ -246,11 +249,13 @@ export function createPanel(
     probe.disabled = processing;
     for (const control of [source.control, asr.control, layout.control]) control.disabled = processing;
     translation.control.disabled = processing || !supportsTranslation(settings.language);
+    translationDevice.control.disabled = processing || !settings.translate || !supportsTranslation(settings.language);
     for (const control of models.querySelectorAll('button')) control.disabled = true;
   }
 
   function commit(next: Settings) {
-    const changedModels = next.asr !== settings.asr || next.language !== settings.language || next.translate !== settings.translate;
+    const changedModels = next.asr !== settings.asr || next.language !== settings.language ||
+      next.translate !== settings.translate || next.translationDevice !== settings.translationDevice;
     settings = next;
     saveSettings(next);
     reflectSettings();
@@ -274,6 +279,8 @@ export function createPanel(
     reference.hidden = !errorRates;
     translation.control.disabled = processing || !supportsTranslation(settings.language);
     translation.control.value = settings.translate && supportsTranslation(settings.language) ? 'on' : 'off';
+    translationDevice.control.disabled = processing || !settings.translate || !supportsTranslation(settings.language);
+    translationDevice.control.value = settings.translationDevice;
     layout.control.value = settings.display;
   }
 
@@ -283,6 +290,7 @@ export function createPanel(
   };
   asr.control.onchange = () => commit({ ...settings, asr: asr.control.value as Settings['asr'] });
   translation.control.onchange = () => commit({ ...settings, translate: translation.control.value === 'on' });
+  translationDevice.control.onchange = () => commit({ ...settings, translationDevice: translationDevice.control.value as Settings['translationDevice'] });
   layout.control.onchange = () => commit({ ...settings, display: layout.control.value as Display });
   player.control.onchange = () => {
     const chosen = currentPlayers[Number(player.control.value)];

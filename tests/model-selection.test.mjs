@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 
 const result = await build({ entryPoints: ['src/models.ts'], bundle: true, write: false, format: 'esm' });
-const { asrErrorRates, recommendedAsr, selectedModels, translationModel, supportsAsr } =
+const { asrErrorRates, gpuTranslationModel, recommendedAsr, selectedModels, translationModel, supportsAsr } =
   await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
 
 test('each of the three translation languages selects just its direct Chinese model', () => {
@@ -13,9 +13,13 @@ test('each of the three translation languages selects just its direct Chinese mo
     ko: 'shun89/opus-mt-ko-zh',
   };
   for (const [language, id] of Object.entries(ids)) {
-    const settings = { language, asr: recommendedAsr(language), translate: true, display: 'dual' };
+    const settings = { language, asr: recommendedAsr(language), translate: true, translationDevice: 'auto', display: 'dual' };
     assert.equal(translationModel(settings).id, id);
-    assert.deepEqual(selectedModels(settings).map(model => model.id), ['sensevoice', id, 'ort']);
+    const gpu = gpuTranslationModel(settings);
+    assert.deepEqual(selectedModels(settings).map(model => model.id), ['sensevoice', 'ort', id + '-webgpu', id]);
+    assert.equal(gpu.assets.filter(asset => asset.name.endsWith('_q4.onnx')).length, 2);
+    assert.ok(gpu.assets.every(asset => !translationModel(settings).assets.some(cpu => cpu.key === asset.key)));
+    assert.deepEqual(selectedModels({ ...settings, translationDevice: 'wasm' }).map(model => model.id), ['sensevoice', 'ort', id]);
     assert.ok(asrErrorRates[language].sensevoice < asrErrorRates[language].whisper);
   }
 });

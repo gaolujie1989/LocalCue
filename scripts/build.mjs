@@ -88,8 +88,8 @@ function inline(sources) {
   };
 }
 
-const transformerPath = fileURLToPath(new URL('../node_modules/@huggingface/transformers/src/transformers.js', import.meta.url));
-const ortUpstream = await readFile('node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs', 'utf8');
+const transformerPath = fileURLToPath(new URL('../node_modules/@huggingface/transformers/dist/transformers.web.js', import.meta.url));
+const ortUpstream = await readFile('node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs', 'utf8');
 const ortExport = 'export default ortWasmThreaded;';
 if (!ortUpstream.includes(ortExport)) throw new Error('Unexpected ONNX Runtime glue export.');
 const ortGlue = ortUpstream.replace(ortExport, `
@@ -100,16 +100,21 @@ const ortGlue = ortUpstream.replace(ortExport, `
   });
 `);
 
-const worker = await bundle('src/worker.ts', {
+const workerOptions = {
   format: 'esm',
-  alias: { '@huggingface/transformers': transformerPath, 'onnxruntime-web': 'onnxruntime-web/wasm' },
-  plugins: [inline({ sherpa, 'ort-glue': ortGlue }), {
-    name: 'browser-only',
-    setup(api) {
-      api.onResolve({ filter: /^(node:|onnxruntime-node$|sharp$|fs$|path$|url$)/ }, args => ({ path: args.path, namespace: 'unavailable' }));
-      api.onLoad({ filter: /.*/, namespace: 'unavailable' }, () => ({ contents: 'export default {};', loader: 'js' }));
-    },
-  }],
+  alias: { '@huggingface/transformers': transformerPath },
+};
+const browserOnly = {
+  name: 'browser-only',
+  setup(api) {
+    api.onResolve({ filter: /^(fs|path)$/ }, args => ({ path: args.path, namespace: 'unavailable' }));
+    api.onLoad({ filter: /.*/, namespace: 'unavailable' }, () => ({ contents: 'export default {};', loader: 'js' }));
+  },
+};
+const engineSources = { sherpa, 'ort-glue': ortGlue };
+const translationWorker = await bundle('src/translation-worker.ts', { ...workerOptions, plugins: [inline(engineSources), browserOnly] });
+const worker = await bundle('src/worker.ts', {
+  ...workerOptions, plugins: [inline({ ...engineSources, 'translation-worker': translationWorker }), browserOnly],
 });
 
 const releaseAssets = 'https://github.com/gaolujie1989/LocalCue/releases/latest/download/';
@@ -140,6 +145,7 @@ const main = await bundle('src/main.ts', { format: 'iife', plugins: [inline({ wo
 const dependencyLicenses = await Promise.all([
   'node_modules/@huggingface/transformers/LICENSE',
   'node_modules/@huggingface/jinja/LICENSE',
+  'node_modules/@huggingface/tokenizers/LICENSE',
 ].map(file => readFile(file, 'utf8')));
 const notices = [...new Set([sherpaLicense, ...dependencyLicenses, await vendor('onnxruntime-LICENSE.txt')])]
   .map(license => '/*!\n' + license.replaceAll('*/', '* /') + '\n*/\n').join('');

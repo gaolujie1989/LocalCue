@@ -1,4 +1,5 @@
-import { loadAsr, loadTranslation } from './engines';
+import { loadAsr } from './engines';
+import { loadTranslation } from './translation';
 import { canUseWebGpu, testWasm } from './probe';
 import type { WorkerInput, WorkerOutput } from './protocol';
 
@@ -22,7 +23,9 @@ self.onmessage = async ({ data }: MessageEvent<WorkerInput>) => {
   } else if (data.type === 'load') {
     try {
       transcribe = await loadAsr(data.settings);
-      try { translate = await loadTranslation(data.settings); }
+      try {
+        translate = await loadTranslation(data.settings, (message, parallel = false) => post({ type: 'translation-backend', message, parallel }));
+      }
       catch (error) { post({ type: 'translation-error', message: description(error) }); }
       post({ type: 'ready' });
     } catch (error) {

@@ -15,15 +15,27 @@ const youtube = process.argv.includes('--youtube');
 const bilibili = process.argv.includes('--bilibili');
 const remote = youtube || bilibili;
 const language = process.env.LOCALCUE_TEST_LANGUAGE || 'en';
-const settings = { language, asr: process.argv.includes('--whisper') ? 'whisper' : 'sensevoice', translate: true, display: 'dual' };
-const testModels = weightsPath ? modelCatalog.selectedModels(settings) : [];
+const webgpu = process.argv.includes('--webgpu');
+const fallback = process.argv.includes('--webgpu-fallback');
+const settings = {
+  language, asr: process.argv.includes('--whisper') ? 'whisper' : 'sensevoice', translate: true,
+  translationDevice: webgpu || fallback ? 'auto' : 'wasm', display: 'dual',
+};
+const cpu = modelCatalog.translationModel(settings);
+const gpu = modelCatalog.gpuTranslationModel(settings);
+const testModels = weightsPath ? modelCatalog.selectedModels(settings).filter(model => !webgpu || model !== cpu) : [];
 const files = new Map();
 for (const model of testModels) {
   for (const asset of model.assets) {
-    const path = model.id.startsWith('shun89/')
-      ? resolve(weightsPath, 'translation-models-v1', asset.name)
+    const path = model === modelCatalog.ort
+      ? resolve('node_modules/onnxruntime-web/dist', asset.name)
+      : model.id.startsWith('shun89/')
+      ? model === gpu && asset.name.endsWith('_q4.onnx')
+        ? resolve(process.env.LOCALCUE_GPU_WEIGHTS, 'translation-gpu-v1', asset.name)
+        : resolve(weightsPath, 'translation-models-v1', asset.name)
       : model.id.startsWith('Xenova/')
-      ? resolve(weightsPath, model.id.split('/')[1], ...(asset.name.endsWith('.onnx') ? ['onnx'] : []), asset.name)
+      ? resolve(asset.name.endsWith('_q4.onnx') ? process.env.LOCALCUE_GPU_WEIGHTS : weightsPath,
+        model.id.split('/')[1].replace(/-webgpu$/, ''), ...(asset.name.endsWith('.onnx') ? ['onnx'] : []), asset.name)
       : resolve(weightsPath, '..', ...(model.id === 'sensevoice' ? ['sense'] : []), asset.name);
     files.set(asset.key, path);
   }
@@ -51,7 +63,9 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   ignoreDefaultArgs: ['--mute-audio'],
-  args: ['--autoplay-policy=no-user-gesture-required'],
+  args: ['--autoplay-policy=no-user-gesture-required', ...(webgpu || fallback
+    ? ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader']
+    : [])],
   proxy: remote && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,
 });
 
@@ -104,9 +118,18 @@ try {
     if (!testModels.length) continue;
 
     for (const model of testModels) {
-      const row = panel.locator('.model').filter({ hasText: model.title });
-      await row.locator('input[type=file]').setInputFiles(model.assets.map(asset => files.get(asset.key)));
-      await row.getByText(model.title + ' · 已安装', { exact: true }).waitFor({ timeout: 30000 }).catch(async error => {
+      const title = model === cpu ? model.title + '（CPU Q8）' : model.title;
+      const row = panel.locator('.model').filter({ hasText: title });
+      const input = row.locator('input[type=file]');
+      let assets = model.assets;
+      if (model === gpu && fallback) {
+        const bad = assets.find(asset => asset.name.endsWith('encoder_model_q4.onnx'));
+        await input.setInputFiles({ name: bad.name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(4096, 65) });
+        await row.getByText(title + ' · 未安装（已保存 1/6）', { exact: true }).waitFor({ timeout: 15000 });
+        assets = assets.filter(asset => asset !== bad);
+      }
+      await input.setInputFiles(assets.map(asset => files.get(asset.key)));
+      await row.getByText(title + ' · 已安装', { exact: true }).waitFor({ timeout: 45000 }).catch(async error => {
         throw new Error((await panel.locator('output').allTextContents()).join(' | '), { cause: error });
       });
     }
@@ -127,6 +150,9 @@ try {
       throw new Error((await panel.locator('output').allTextContents()).join(' | '), { cause: error });
     });
     assert.match((await panel.locator('output').allTextContents()).join(' | '), /本地双语字幕运行中/);
+    const backend = webgpu ? /翻译使用 WebGPU（Q4）/ : /翻译使用 CPU WASM（Q8）/;
+    await panel.getByText(backend).waitFor();
+    if (fallback) await panel.getByText(/WebGPU 初始化失败，已回退/).waitFor();
     const original = panel.locator('.captions span').first();
     const translation = panel.locator('.captions span').last();
     await original.waitFor({ state: 'visible', timeout: 50000 }).catch(async error => {
@@ -137,7 +163,7 @@ try {
     const expected = { en: /ask|country|fellow/i, ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u, ko: /[\p{Script=Hangul}]/u };
     assert.match(en, expected[language]);
     assert.match(zh, /[\p{Script=Han}]/u);
-    console.log(settings.asr, en, '/', zh);
+    console.log(webgpu ? 'WebGPU' : fallback ? 'WebGPU → CPU fallback' : 'CPU WASM', settings.asr, en, '/', zh);
     await page.locator('video').evaluate(video => { video.currentTime = 0; });
     await panel.locator('.captions').waitFor({ state: 'hidden', timeout: 2500 });
     await page.locator('video').evaluate(video => video.pause());

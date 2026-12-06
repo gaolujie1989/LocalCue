@@ -1,7 +1,7 @@
 import type { Asr, Language, Settings } from './protocol';
 
 export const senseRoot = 'https://huggingface.co/cormort/sherpa-sensevoice/resolve/3b7569e74597c49830c6d7c657d2d5d5ef035627/';
-const ortVersion = '1.22.0-dev.20250409-89f8206ba4';
+const ortVersion = '1.31.0-dev.20260914-8d85527a0';
 
 export interface Asset {
   key: string;
@@ -49,8 +49,8 @@ export const sense = {
 
 export const ort = {
   id: 'ort',
-  title: 'ONNX Runtime WASM',
-  assets: [asset('https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ortVersion + '/dist/', 'ort-wasm-simd-threaded.wasm')],
+  title: 'ONNX Runtime（CPU / WebGPU）',
+  assets: [asset('https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ortVersion + '/dist/', 'ort-wasm-simd-threaded.asyncify.wasm')],
 };
 
 export const whisper = transformer('Whisper Base 多语种', 'whisper-base', '64da57285918e20ea79ea5c88eed7197933abaa8', [...sharedFiles, 'preprocessor_config.json']);
@@ -77,6 +77,27 @@ const translations = {
   ko: directTranslation('ko', '韩语 → 简体中文', '8870b77c0d82921af4dbbad4255fe3db5db93e99'),
 };
 
+const gpuModelRelease = 'https://github.com/gaolujie1989/LocalCue/releases/download/translation-gpu-v1/';
+
+function gpuTranslation(model: Model): Model {
+  const id = model.id + '-webgpu';
+  return {
+    id, revision: model.revision, title: model.title + '（WebGPU Q4）',
+    assets: model.assets.map(file => {
+      const variant = file.key.replace('/' + model.id + '/', '/' + id + '/').replace('_quantized.onnx', '_q4.onnx');
+      const fileName = file.name.replace('_quantized.onnx', '_q4.onnx');
+      const url = !fileName.endsWith('.onnx') ? file.url : model.id === english.id
+        ? file.url.replace('_quantized.onnx', '_q4.onnx')
+        : gpuModelRelease + fileName;
+      return { ...file, key: variant, name: fileName, url };
+    }),
+  };
+}
+
+const gpuTranslations = {
+  en: gpuTranslation(translations.en), ja: gpuTranslation(translations.ja), ko: gpuTranslation(translations.ko),
+};
+
 export const languages: Record<Language, string> = {
   en: '英语', ja: '日语', ko: '韩语', zh: '普通话', yue: '粤语', de: '德语',
 };
@@ -87,6 +108,10 @@ export function supportsTranslation(language: Language): language is keyof typeo
 
 export function translationModel({ translate, language }: Settings): Model | undefined {
   if (translate && supportsTranslation(language)) return translations[language];
+}
+
+export function gpuTranslationModel({ translate, translationDevice, language }: Settings): Model | undefined {
+  if (translate && translationDevice !== 'wasm' && supportsTranslation(language)) return gpuTranslations[language];
 }
 
 export function supportsAsr(model: Asr, language: Language): boolean {
@@ -111,11 +136,17 @@ export const asrErrorRates: Partial<Record<Language, {
   ko: { metric: 'CER', sensevoice: 7.9, whisper: 13.7 },
 };
 
+export function recognitionModels({ asr }: Settings): Model[] {
+  return asr === 'sensevoice' ? [sense] : [whisper, ort];
+}
+
 export function selectedModels(settings: Settings): Model[] {
   const translation = translationModel(settings);
+  const gpu = gpuTranslationModel(settings);
   return [
-    settings.asr === 'sensevoice' ? sense : whisper,
+    ...recognitionModels(settings),
+    ...(translation && settings.asr === 'sensevoice' ? [ort] : []),
+    ...(gpu ? [gpu] : []),
     ...(translation ? [translation] : []),
-    ...(settings.asr === 'whisper' || translation ? [ort] : []),
   ];
 }

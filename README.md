@@ -4,12 +4,14 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 ## 使用
 
-日语、韩语直译和按语言推荐识别模型从 v0.1.2 开始支持。
+从 v0.1.5 开始，英语、日语和韩语直译简体中文可使用 WebGPU。
 
 1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 Bilibili 或 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
-3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。在模型行点 **下载** 会自动写入当前站点的缓存，等状态显示 **已安装** 后即可使用。通过 **模型文件** 链接下载到设备的文件需要在同一站点手动 **导入**。SenseVoice 需要两个文件，可以分次导入，点击 **下载** 时也会跳过已经保存且大小正确的文件。
-4. 点 **启动字幕**。切换源语言或模型时会重建推理会话。切到仅原文时，可同时关闭翻译以节省内存和算力。
+3. 在 **设置** 下载或导入识别模型、ONNX Runtime 和所选语种的 **WebGPU Q4** 翻译模型。已安装的 SenseVoice 和 CPU Q8 模型可直接复用，升级用户需要安装新版 ONNX Runtime。**翻译后端** 默认自动优先 WebGPU，CPU Q8 模型装好后可自动回退，也可手动选择 **CPU WASM**。
+4. 等模型显示 **已安装** 后点 **启动字幕**，设置面板会显示实际使用的翻译后端。切换源语言、模型或后端会重建推理会话。只看原文时可关闭翻译以节省内存和算力。
+
+在模型行点 **下载** 会自动写入当前站点缓存，跳过已保存且有效的文件。通过 **模型文件** 链接另行下载的文件可在同一站点手动 **导入**。
 
 Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的原生 HTML5 视频。有多个播放器时可在设置里选择。切换源语言时会自动选中推荐的识别模型，用户仍可手动换模型。下拉框中的 CER 和 WER 是 [第三方朗读评测](https://transcriber.tools.ryusei.io/en/models) 的识别错误率，评测使用的推理环境与 LocalCue 不同。模型缓存按站点来源隔离，`www.youtube.com` 和 `m.youtube.com` 各自保存在 IndexedDB。ScriptCat 的语言与模型偏好可跨站点复用。
 
@@ -21,7 +23,7 @@ Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的�
 | 普通话 | SenseVoice 或 Whisper Base | 显示原文 |
 | 粤语 | SenseVoice | 显示原文 |
 
-日语和韩语各自使用独立的 [直译 ONNX 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)，两套直译权重各约 148 MB，按所选语言安装。英语继续使用英译中模型。首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板也会显示当前页面的 Worker 能否创建 WebGPU 设备。当前识别和翻译使用 CPU WASM。识别时只将完成切分的语段交给推理 Worker，积压时优先识别新语段，过期队列里的语段会被跳过。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
+日语和韩语各自提供 [GPU Q4 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-gpu-v1) 和 [CPU Q8 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)。每种语言的 Q4 权重约 300–320 MB。英语使用 Xenova 的直译模型。首次下载只请求本地推理所需的模型和运行时。读取缓存、捕获音频、转写和翻译均在本地完成。语音识别使用 CPU WASM。浏览器可能限制读取加密媒体和跨域音轨，也可能限制 Blob Worker、AudioWorklet 或 WebGPU。**检测采音** 会显示 Worker 能否创建 WebGPU 设备。识别时只将完整语段交给推理 Worker，积压时优先识别新语段。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
 
 ## 构建与验证
 
