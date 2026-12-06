@@ -20,4 +20,6 @@ jobs:
           unzip -q chrome.zip -d localcue-full-browser
           curl -fsSL --retry 3 https://github.com/scriptscat/scriptcat/releases/download/v1.5.0-beta.5/scriptcat-v1.5.0-beta.5-chrome.zip -o scriptcat.zip
           unzip -q scriptcat.zip -d localcue-scriptcat-beta
-      - run: node localcue-scriptcat-smoke.mjs
+      - run: xvfb-run -a node localcue-scriptcat-smoke.mjs
+        env:
+          DEBUG: pw:browser

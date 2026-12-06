@@ -85,7 +85,7 @@ const launch = () => chromium.launchPersistentContext(profile, {
   executablePath: resolve('localcue-full-browser/chrome-linux64/chrome'),
   args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
   locale: 'en-US',
-  headless: true,
+  headless: false,
 });
 
 let context;
@@ -102,6 +102,7 @@ try {
     if (await allow.getAttribute('aria-pressed') !== 'true') await allow.click();
     console.log('Allowed user scripts', await extensionWorker.evaluate(() => { try { return typeof chrome.userScripts; } catch { return 'undefined'; } }));
   }
+  await new Promise(resolve => setTimeout(resolve, 2000));
   const installed = await context.newPage();
   await installed.goto(root + '/src/options.html', { waitUntil: 'domcontentloaded' });
   const install = await installed.evaluate(code => chrome.runtime.sendMessage({
