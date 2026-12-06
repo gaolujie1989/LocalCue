@@ -5,6 +5,7 @@ const maxSamples = 6 * rate;
 const endSilence = 0.5 * rate;
 const minVoice = 0.2 * rate;
 const preRoll = 0.15 * rate;
+const postRoll = 0.15 * rate;
 
 export class VoiceSegments {
   private chunks: AudioChunk[] = [];
@@ -22,8 +23,7 @@ export class VoiceSegments {
     this.voice = 0;
   }
 
-  push(chunk: AudioChunk): AudioChunk | undefined {
-    const { rms } = measurePcm(chunk.pcm);
+  push(chunk: AudioChunk, rms = measurePcm(chunk.pcm).rms): AudioChunk | undefined {
     const active = rms > Math.max(0.003, this.noise * 2.5);
     if (!active) this.noise = this.noise * 0.95 + rms * 0.05;
 
@@ -52,11 +52,14 @@ export class VoiceSegments {
   flush(): AudioChunk | undefined {
     let result: AudioChunk | undefined;
     if (this.voice >= minVoice) {
-      const pcm = new Float32Array(this.sampleCount);
+      const samples = this.sampleCount - Math.max(0, this.silence - postRoll);
+      const pcm = new Float32Array(samples);
       let offset = 0;
       for (const chunk of this.chunks) {
-        pcm.set(chunk.pcm, offset);
-        offset += chunk.pcm.length;
+        if (offset >= samples) break;
+        const kept = chunk.pcm.subarray(0, samples - offset);
+        pcm.set(kept, offset);
+        offset += kept.length;
       }
       result = {
         pcm,

@@ -12,7 +12,7 @@ function chunk(index, level) {
   return { pcm: new Float32Array(2400).fill(level), start: index * 0.15, end: (index + 1) * 0.15 };
 }
 
-test('VAD keeps a lead-in and ends a cue after silence', () => {
+test('VAD keeps a lead-in and trims silence beyond one trailing chunk', () => {
   const vad = new VoiceSegments();
   vad.push(chunk(0, 0));
   vad.push(chunk(1, 0.1));
@@ -21,7 +21,9 @@ test('VAD keeps a lead-in and ends a cue after silence', () => {
   const segment = vad.push(chunk(6, 0));
   assert.equal(segment.start, 0);
   assert.ok(Math.abs(segment.end - 0.45) < 0.0001);
-  assert.equal(segment.pcm.length, 16800);
+  assert.equal(segment.pcm.length, 9600);
+  assert.ok(segment.pcm.subarray(2400, 7200).every(sample => sample > 0));
+  assert.ok(segment.pcm.subarray(7200).every(sample => sample === 0));
 });
 
 test('VAD limits continuous speech and reset discards the prior segment', () => {

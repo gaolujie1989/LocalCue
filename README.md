@@ -21,7 +21,7 @@ Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的�
 | 普通话 | SenseVoice 或 Whisper Base | 显示原文 |
 | 粤语 | SenseVoice | 显示原文 |
 
-日语和韩语各自使用独立的 [直译 ONNX 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)，两套直译权重各约 148 MB，按所选语言安装。英语继续使用英译中模型。首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板会显示可观测的失败原因。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
+日语和韩语各自使用独立的 [直译 ONNX 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)，两套直译权重各约 148 MB，按所选语言安装。英语继续使用英译中模型。首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板也会显示当前页面的 Worker 能否创建 WebGPU 设备。当前识别和翻译使用 CPU WASM。识别时只将完成切分的语段交给推理 Worker，积压时优先识别新语段，过期队列里的语段会被跳过。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
 
 ## 构建与验证
 

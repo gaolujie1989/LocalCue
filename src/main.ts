@@ -6,8 +6,11 @@ import { findPlayers, isAd, playerIdentity } from './players';
 import { measurePcm } from './probe';
 import { rate, type AudioChunk, type Cue, type Settings, type WorkerInput, type WorkerOutput } from './protocol';
 import { hasModel } from './storage';
+import { VoiceSegments } from './vad';
 
-const chunkLimit = 5;
+const maxSegmentLag = 5;
+const segmentLimit = 4;
+const vad = new VoiceSegments();
 let settings = loadSettings();
 let mode: 'off' | 'probe' | 'subtitles' = 'off';
 let selected: HTMLVideoElement | undefined;
@@ -31,6 +34,7 @@ let nextMeter = 0;
 let lagUntil = 0;
 let mediaEnd: number | undefined;
 let pending: AudioChunk[] = [];
+let pendingTranslation: Cue | undefined;
 let awaiting = false;
 let cue: Cue | undefined;
 let cueTimeout = 0;
@@ -98,9 +102,11 @@ function resetTimeline() {
   generation++;
   mediaEnd = undefined;
   pending = [];
+  pendingTranslation = undefined;
+  lagUntil = 0;
+  vad.reset();
   clearCue();
   capture?.reset();
-  tell({ type: 'reset', generation });
 }
 
 function releaseCapture() {
@@ -122,6 +128,7 @@ function releaseWorker() {
   modelState = 'idle';
   awaiting = false;
   pending = [];
+  pendingTranslation = undefined;
 }
 
 function stop(message: string) {
@@ -129,6 +136,7 @@ function stop(message: string) {
   releaseCapture();
   releaseWorker();
   panel.setActive(false);
+  panel.setGpuInfo('');
   panel.message(message);
 }
 
@@ -157,6 +165,13 @@ function reportProbe() {
   panel.message(audio + ' ' + platform);
 }
 
+function failTranslation(reason: string) {
+  translationError = '翻译已停止。原文字幕继续运行。' + reason;
+  pendingTranslation = undefined;
+  panel.message(translationError);
+  renderCue();
+}
+
 function ensureWorker() {
   if (worker) return;
   const module = blobScript(workerCode);
@@ -175,32 +190,61 @@ function ensureWorker() {
       window.clearTimeout(workerTimer);
       if (mode === 'probe') reportProbe();
       maybeLoad();
+    } else if (data.type === 'gpu') {
+      panel.setGpuInfo((data.available ? 'WebGPU 可创建 GPU 设备' : 'WebGPU 无法创建 GPU 设备') + ' · 当前使用 CPU WASM');
     } else if (data.type === 'ready') {
       modelState = 'ready';
       panel.message(translationError || '本地字幕运行中。');
     } else if (data.type === 'error') {
       handleWorkerError('LocalCue 无法继续运行。' + data.message);
     } else if (data.type === 'translation-error') {
-      translationError = '翻译已停止。原文字幕继续运行。' + data.message;
-      panel.message(translationError);
-      renderCue();
-    } else if (data.type === 'ack') {
+      failTranslation(data.message);
+    } else if (data.type === 'asr-result' || data.type === 'translation-result') {
       awaiting = false;
+      if (data.type === 'translation-result' && data.error !== undefined) failTranslation(data.error);
+      if (data.generation === generation && data.cue) {
+        showCue(data.cue);
+        if (data.type === 'asr-result' && translationModel(settings) && !translationError) {
+          pendingTranslation = data.cue;
+        }
+      }
       sendNext();
-    } else if (data.type === 'lag') {
-      lagUntil = performance.now() + 3500;
-    } else if (data.type === 'cue' && data.generation === generation) {
-      showCue(data.cue);
     }
   };
-  tell({ type: 'probe' });
+  tell({ type: 'probe', checkGpu: mode === 'probe' });
+}
+
+function enqueue(segment?: AudioChunk) {
+  if (!segment || modelState !== 'ready') return;
+  pending.push(segment);
+  if (pending.length > segmentLimit) {
+    pending.shift();
+    lagUntil = performance.now() + 3500;
+  }
+  sendNext();
 }
 
 function sendNext() {
-  if (awaiting || !worker || !pending.length) return;
-  const chunk = pending.shift()!;
-  awaiting = true;
-  tell({ type: 'audio', generation, ...chunk }, [chunk.pcm.buffer as ArrayBuffer]);
+  if (awaiting || !worker || modelState !== 'ready') return;
+  // Only complete speech segments queue while the worker is running inference.
+  // A slow translation gives way to any newer audio waiting for recognition.
+  const position = attached?.currentTime ?? 0;
+  while (pending.length && position - pending[0].end > maxSegmentLag) {
+    pending.shift();
+    lagUntil = performance.now() + 3500;
+  }
+  const segment = pending.shift();
+  if (segment) {
+    awaiting = true;
+    tell({ type: 'transcribe', generation, segment }, [segment.pcm.buffer as ArrayBuffer]);
+    return;
+  }
+  const original = pendingTranslation;
+  pendingTranslation = undefined;
+  if (original && cue?.id === original.id) {
+    awaiting = true;
+    tell({ type: 'translate', generation, cue: original });
+  }
 }
 
 function maybeLoad() {
@@ -223,7 +267,7 @@ function maybeLoad() {
     }
     modelState = 'loading';
     panel.message('正在从本机缓存加载模型。');
-    tell({ type: 'load', generation, settings: missing.length ? { ...settings, translate: false } : settings });
+    tell({ type: 'load', settings: missing.length ? { ...settings, translate: false } : settings });
   }).catch(error => { if (worker === current) fail('读取模型缓存失败。' + errorText(error)); });
 }
 
@@ -243,19 +287,16 @@ function samples(video: HTMLVideoElement, pcm: Float32Array) {
   if (mode === 'probe' && lastSound) reportProbe();
   maybeLoad();
   if (modelState !== 'ready' || video.playbackRate !== 1) return;
-  if (now < lagUntil) panel.setMeter('设备处理速度不足，可能跳过部分字幕。');
-  else panel.setMeter('');
   const duration = pcm.length / rate;
   const anchor = video.currentTime;
-  if (mediaEnd === undefined || Math.abs(mediaEnd + duration - anchor) > 0.45) mediaEnd = anchor - duration;
+  if (mediaEnd === undefined || Math.abs(mediaEnd + duration - anchor) > 0.45) {
+    vad.reset();
+    mediaEnd = anchor - duration;
+  }
   const start = Math.max(0, mediaEnd);
   mediaEnd += duration;
-  pending.push({ pcm, start, end: Math.max(start, mediaEnd) });
-  if (pending.length > chunkLimit) {
-    pending.shift();
-    lagUntil = now + 3500;
-  }
-  sendNext();
+  enqueue(vad.push({ pcm, start, end: Math.max(start, mediaEnd) }, rms));
+  panel.setMeter(now < lagUntil ? '字幕积压，已跳过较旧的语音段。' : '');
 }
 
 function beginCapture(video: HTMLVideoElement, key: string) {
@@ -280,12 +321,11 @@ function beginCapture(video: HTMLVideoElement, key: string) {
   listen('ratechange', restartTime);
   listen('play', restartTime);
   listen('pause', () => {
-    pending = [];
+    enqueue(vad.flush());
     capture?.reset();
     mediaEnd = undefined;
-    tell({ type: 'flush', generation });
   });
-  listen('ended', () => tell({ type: 'flush', generation }));
+  listen('ended', () => enqueue(vad.flush()));
   listen('encrypted', () => fail('浏览器保护了加密媒体的音轨。'));
   listen('webkitbeginfullscreen', renderCue);
   listen('webkitendfullscreen', renderCue);
@@ -316,6 +356,7 @@ function start(action: 'probe' | 'subtitles') {
   if (action === 'probe') panel.showSettings();
   panel.setActive(true);
   panel.setMeter('');
+  panel.setGpuInfo(action === 'probe' ? '正在检测 WebGPU' : '');
   try {
     ensureWorker();
   } catch (error) {

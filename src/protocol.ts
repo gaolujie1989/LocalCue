@@ -26,13 +26,14 @@ export interface Cue {
 }
 
 export type WorkerInput =
-  | { type: 'probe' }
-  | { type: 'load'; settings: Settings; generation: number }
-  | { type: 'reset'; generation: number }
-  | { type: 'flush'; generation: number }
-  | ({ type: 'audio'; generation: number } & AudioChunk);
+  | { type: 'probe'; checkGpu: boolean }
+  | { type: 'load'; settings: Settings }
+  | { type: 'transcribe'; generation: number; segment: AudioChunk }
+  | { type: 'translate'; generation: number; cue: Cue };
 
 export type WorkerOutput =
-  | { type: 'wasm' | 'ready' | 'ack' | 'lag' }
+  | { type: 'wasm' | 'ready' }
+  | { type: 'gpu'; available: boolean }
   | { type: 'error' | 'translation-error'; message: string }
-  | { type: 'cue'; generation: number; cue: Cue };
+  | { type: 'asr-result'; generation: number; cue?: Cue }
+  | { type: 'translation-result'; generation: number; cue?: Cue; error?: string };

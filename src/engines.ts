@@ -7,7 +7,7 @@ import { readAsset, requireAsset } from './storage';
 
 type Transcribe = (audio: Float32Array) => string | Promise<string>;
 type Translate = (text: string) => Promise<string>;
-type TranslationPipeline = (text: string, options: { max_new_tokens: number }) => Promise<{ translation_text: string }[]>;
+type TranslationPipeline = (text: string, options: { max_new_tokens: number; num_beams: number }) => Promise<{ translation_text: string }[]>;
 
 async function initializeOrt(models: Model[]) {
   const file = await requireAsset(ort.assets[0]);
@@ -71,7 +71,9 @@ export async function loadTranslation(settings: Settings): Promise<Translate | u
   const run = translator as unknown as TranslationPipeline;
   const prefix = model.id === english.id ? '>>cmn_Hans<< ' : '';
   return async text => {
-    const result = await run(prefix + text, { max_new_tokens: 128 });
+    // This Transformers.js version uses only the first sampled token. The
+    // greedy sampler gets the same top token without sorting the vocabulary.
+    const result = await run(prefix + text, { max_new_tokens: 128, num_beams: 1 });
     return result[0]?.translation_text.trim() ?? '';
   };
 }

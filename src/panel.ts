@@ -113,6 +113,9 @@ export function createPanel(
   reference.rel = 'noopener noreferrer';
   const route = element('div');
   route.className = 'route';
+  const gpuInfo = element('output');
+  gpuInfo.className = 'status';
+  gpuInfo.hidden = true;
   const meter = element('output');
   meter.className = 'status';
   const models = element('div');
@@ -127,7 +130,7 @@ export function createPanel(
   toggle.className = 'primary';
   actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
   const probe = button('检测采音', () => onAction('probe'));
-  box.append(player.label, source.label, asr.label, reference, translation.label, layout.label, route, probe, models, status, meter);
+  box.append(player.label, source.label, asr.label, reference, translation.label, layout.label, route, probe, models, status, gpuInfo, meter);
   dock.append(box, actions);
 
   const captions = element('div');
@@ -168,7 +171,7 @@ export function createPanel(
     position(video);
   }
 
-  function message(text: string) { status.textContent = text; }
+  function message(text: string) { if (status.textContent !== text) status.textContent = text; }
 
   async function renderModels() {
     const version = ++renderVersion;
@@ -291,7 +294,11 @@ export function createPanel(
   return {
     message, position, showCaption,
     showSettings() { box.hidden = false; },
-    setMeter(text: string) { meter.textContent = text; },
+    setMeter(text: string) { if (meter.textContent !== text) meter.textContent = text; },
+    setGpuInfo(text: string) {
+      gpuInfo.textContent = text;
+      gpuInfo.hidden = !text;
+    },
     setActive(value: boolean) {
       active = value;
       toggle.textContent = active ? '停止字幕' : '启动字幕';
