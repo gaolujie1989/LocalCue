@@ -93,7 +93,6 @@ try {
   context = await launch();
   let extensionWorker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker', { timeout: 10000 });
   const root = new URL(extensionWorker.url()).origin.replace('null', extensionWorker.url().split('/').slice(0, 3).join('/'));
-  const page = await context.newPage();
   const extensionDetails = context.pages()[0];
   console.log('Extension', root, await extensionWorker.evaluate(() => { try { return typeof chrome.userScripts; } catch { return 'undefined'; } }));
   if (await extensionWorker.evaluate(() => typeof chrome.userScripts === 'undefined')) {
@@ -103,7 +102,9 @@ try {
     if (await allow.getAttribute('aria-pressed') !== 'true') await allow.click();
     console.log('Allowed user scripts', await extensionWorker.evaluate(() => { try { return typeof chrome.userScripts; } catch { return 'undefined'; } }));
   }
-  await page.goto(root + '/src/install.html?url=' + encodeURIComponent(base + '/probe.user.js'));
+  const installPage = context.waitForEvent('page', { timeout: 10000 });
+  await extensionWorker.evaluate(url => chrome.tabs.create({ url }), root + '/src/install.html?url=' + base + '/probe.user.js');
+  const page = await installPage;
   await page.getByRole('button', { name: /^Install$/i }).waitFor({ timeout: 10000 }).catch(async error => {
     console.log('Install page', (await page.locator('body').innerText()).slice(0, 2200));
     throw error;
@@ -116,7 +117,9 @@ try {
     if (!newPage.url().startsWith(root)) return;
     const buttons = newPage.getByRole('button');
     console.log('Permission window', newPage.url(), await newPage.locator('body').innerText().catch(() => ''), await buttons.allTextContents().catch(() => []));
-    const approve = newPage.getByRole('button', { name: /always allow/i });
+    const permanent = newPage.getByTestId('confirm-duration-permanent');
+    if (await permanent.isVisible()) await permanent.click();
+    const approve = newPage.getByRole('button', { name: /^(Always Allow|Allow|Permanent Allow|永久允许|允许)$/i }).first();
     if (await approve.isVisible()) await approve.click();
   });
   await videoPage.goto(base + '/write');
