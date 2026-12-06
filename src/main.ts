@@ -1,10 +1,12 @@
 import workerCode from 'inline:worker';
 import { blobScript, errorText, openCapture, type CaptureState } from './capture';
-import { translationModel } from './models';
+import { serveModelCache } from './model-cache-port';
+import { allModels, translationModel } from './models';
 import { createPanel, loadSettings } from './panel';
 import { findPlayers, isAd, playerIdentity } from './players';
 import { measurePcm } from './probe';
 import { rate, type AudioChunk, type Cue, type Settings, type WorkerInput, type WorkerOutput } from './protocol';
+import { openSharedModelCache } from './shared-storage';
 import { VoiceSegments } from './vad';
 
 const maxSegmentLag = 5;
@@ -21,6 +23,7 @@ let generation = 0;
 let capture: Awaited<ReturnType<typeof openCapture>> | undefined;
 let captureAbort: AbortController | undefined;
 let worker: Worker | undefined;
+let closeModelCache: (() => void) | undefined;
 let wasmOK = false;
 let translationError = '';
 let modelState: 'idle' | 'loading' | 'ready' = 'idle';
@@ -129,6 +132,8 @@ function releaseCapture() {
 
 function releaseWorker() {
   window.clearTimeout(workerTimer);
+  closeModelCache?.();
+  closeModelCache = undefined;
   worker?.terminate();
   worker = undefined;
   wasmOK = false;
@@ -273,7 +278,20 @@ function maybeLoad() {
   if (mode !== 'subtitles' || !wasmOK || !lastSound || modelState !== 'idle') return;
   modelState = 'loading';
   panel.message('正在从本机缓存加载模型。');
-  tell({ type: 'load', settings });
+  const currentWorker = worker;
+  void openSharedModelCache().then(shared => {
+    if (currentWorker !== worker) return;
+    const keys = shared && allModels.flatMap(model => model.assets.filter(shared.has).map(asset => asset.key));
+    if (shared && keys?.length) {
+      const { connection, close } = serveModelCache(keys, shared.read);
+      closeModelCache = close;
+      tell({ type: 'load', settings, cache: connection }, [connection.port]);
+    } else {
+      tell({ type: 'load', settings });
+    }
+  }).catch(error => {
+    if (currentWorker === worker) fail(errorText(error));
+  });
 }
 
 function samples(video: HTMLVideoElement, pcm: Float32Array) {

@@ -1,5 +1,6 @@
 import workerCode from 'inline:inference-worker';
 import type { InferenceWorkerInput, InferenceWorkerOutput } from './protocol';
+import { relaySharedModelCache } from './storage';
 
 type LoadRequest = Extract<InferenceWorkerInput, { type: 'load-translation' | 'load-sensevoice' }>;
 type RunRequest = Exclude<InferenceWorkerInput, LoadRequest>;
@@ -12,7 +13,7 @@ export async function openInferenceWorker(load: LoadRequest, label: string) {
   try { worker = new Worker(url, { type: 'module' }); }
   catch (error) { URL.revokeObjectURL(url); throw error; }
 
-  async function request(message: InferenceWorkerInput, limit: number) {
+  async function request(message: InferenceWorkerInput, limit: number, transfer: Transferable[] = []) {
     try {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => finish(new Error(label + '响应超时。')), limit);
@@ -31,13 +32,19 @@ export async function openInferenceWorker(load: LoadRequest, label: string) {
           event.preventDefault();
           finish(new Error(event.message || label + ' Worker 无法运行。'));
         };
-        try { worker.postMessage(message); }
+        try { worker.postMessage(message, transfer); }
         catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
       });
     } catch (error) { worker.terminate(); throw error; }
   }
 
-  try { await request(load, 60_000); }
-  finally { URL.revokeObjectURL(url); }
+  const cache = relaySharedModelCache();
+  try {
+    if (cache) await request({ ...load, cache: cache.connection }, 120_000, [cache.connection.port]);
+    else await request(load, 60_000);
+  } finally {
+    cache?.close();
+    URL.revokeObjectURL(url);
+  }
   return (message: RunRequest) => request(message, 25_000);
 }

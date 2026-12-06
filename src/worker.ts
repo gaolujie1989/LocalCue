@@ -2,6 +2,7 @@ import { loadAsr } from './asr';
 import { loadTranslation } from './translation';
 import { canUseWebGpu, testWasm } from './probe';
 import type { WorkerInput, WorkerOutput } from './protocol';
+import { useSharedModelCache } from './storage';
 
 const post = (message: WorkerOutput) => self.postMessage(message);
 const description = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -22,6 +23,7 @@ self.onmessage = async ({ data }: MessageEvent<WorkerInput>) => {
     if (data.checkGpu) post({ type: 'gpu', available: await canUseWebGpu() });
   } else if (data.type === 'load') {
     try {
+      useSharedModelCache(data.cache);
       transcribe = await loadAsr(data.settings, message => post({ type: 'asr-backend', message }));
       try {
         translate = await loadTranslation(data.settings, (message, parallel = false) => post({ type: 'translation-backend', message, parallel }));

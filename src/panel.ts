@@ -5,6 +5,7 @@ import {
   supportsAsr, supportsTranslation, translationModel,
 } from './models';
 import type { Cue, Display, Settings } from './protocol';
+import { openSharedModelCache, type SharedModelCache } from './shared-storage';
 
 export const defaults: Settings = {
   language: 'en', asr: 'sensevoice', asrDevice: 'auto', translate: true, translationDevice: 'auto', display: 'dual',
@@ -139,9 +140,10 @@ export function createPanel(
   const installedSummary = element('summary', '已下载模型');
   const installedList = element('ul');
   const installedNote = element('p', '正在读取缓存。');
+  const cacheInfo = element('p');
   installed.append(installedSummary, installedNote, installedList);
   modelTools.append(downloadAll, element('p', '包括英、日、韩翻译的 CPU 和 WebGPU 版，以及所有识别模型。'),
-    installed, element('p', '模型保存在当前站点的浏览器缓存中，重新打开页面可复用。'));
+    installed, cacheInfo);
   const models = element('div');
   models.className = 'models';
   const player = select<string>('播放器', []);
@@ -203,14 +205,14 @@ export function createPanel(
 
   function message(text: string) { if (status.textContent !== text) status.textContent = text; }
 
-  async function run(operation: () => Promise<string>) {
+  async function run(operation: (shared?: SharedModelCache) => Promise<string>) {
     if (processing || active) return;
     processing = true;
     refreshControls();
     try {
-      message(await operation());
+      message(await operation(await openSharedModelCache()));
     } catch (error) {
-      message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
+      message((error as DOMException)?.name === 'QuotaExceededError' ? '模型缓存空间不足。' : String(error));
     } finally {
       processing = false;
       refreshControls();
@@ -218,12 +220,12 @@ export function createPanel(
     }
   }
 
-  async function downloadAllModels() {
+  async function downloadAllModels(shared?: SharedModelCache) {
     for (const [index, model] of allModels.entries()) {
       const label = `模型 ${index + 1}/${allModels.length} · ${modelTitle(model)}`;
-      await installModel(model, progress => message(label + ' · ' + progress));
+      await installModel(model, progress => message(label + ' · ' + progress), undefined, shared);
     }
-    return '全部模型已下载并保存到当前站点。';
+    return shared ? '全部模型已保存到共享缓存，可跨站复用。' : '全部模型已下载并保存到当前站点。';
   }
 
   function showSettings() {
@@ -236,30 +238,41 @@ export function createPanel(
     const selected = selectedModels(settings);
     route.textContent = translationModel(settings)?.title ?? '当前仅生成原文字幕';
     let missing: Asset[][];
-    try { missing = await Promise.all(allModels.map(missingModelAssets)); }
+    let shared: SharedModelCache | undefined;
+    try {
+      shared = await openSharedModelCache();
+      missing = await Promise.all(allModels.map(model => missingModelAssets(model, shared)));
+    }
     catch (error) {
       if (version === renderVersion) {
         installedSummary.textContent = '已下载模型';
         installedList.replaceChildren();
         installedNote.hidden = false;
-        installedNote.textContent = '无法读取当前站点的模型缓存。';
+        installedNote.textContent = '无法读取模型缓存。可关闭并重开设置重试。';
+        cacheInfo.textContent = '';
         downloadAll.disabled = true;
+        models.replaceChildren();
         message(String(error));
       }
       return;
     }
     if (version !== renderVersion) return;
+    cacheInfo.textContent = shared
+      ? '共享缓存 · 同一浏览器中的网站可复用。旧模型可迁移到共享缓存。'
+      : '当前站点缓存 · 脚本猫 Beta 的共享存储可跨站复用。';
     const installedCount = missing.filter(files => !files.length).length;
+    const sharedModels = shared ? new Set(allModels.filter(model => model.assets.every(shared.has))) : undefined;
     installedList.replaceChildren(...allModels.flatMap((model, index) => {
       const savedFiles = model.assets.length - missing[index].length;
       if (!savedFiles) return [];
-      const state = missing[index].length ? ` · 未完成（${savedFiles}/${model.assets.length}）` : '';
+      const state = missing[index].length ? ` · 未完成（${savedFiles}/${model.assets.length}）`
+        : sharedModels ? sharedModels.has(model) ? ' · 可跨站复用' : ' · 仅当前站点' : '';
       return [element('li', modelTitle(model) + state)];
     }));
     installedSummary.textContent = '已下载模型（' + installedCount + '）';
-    installedNote.textContent = '当前站点还没有下载模型。';
+    installedNote.textContent = '还没有下载模型。';
     installedNote.hidden = installedList.childElementCount > 0;
-    downloadAll.disabled = active || processing || installedCount === allModels.length;
+    downloadAll.disabled = active || processing || (sharedModels?.size ?? installedCount) === allModels.length;
 
     const missingByModel = new Map(allModels.map((model, index) => [model, missing[index]]));
     models.replaceChildren();
@@ -268,6 +281,7 @@ export function createPanel(
       row.className = 'model';
       const remainingFiles = missingByModel.get(model)!;
       const available = remainingFiles.length === 0;
+      const migrate = available && sharedModels !== undefined && !sharedModels.has(model);
       const savedFiles = model.assets.length - remainingFiles.length;
       const label = available ? '已安装' : savedFiles ? `未安装（已保存 ${savedFiles}/${model.assets.length}）` : '未安装';
       row.append(element('div', modelTitle(model) + ' · ' + label));
@@ -275,23 +289,23 @@ export function createPanel(
       fileInput.type = 'file';
       fileInput.multiple = true;
       fileInput.hidden = true;
-      const install = async (files?: FileList) => {
-        await installModel(model, message, files);
-        const remaining = await missingModelAssets(model);
+      const install = async (destination?: SharedModelCache, files?: FileList) => {
+        await installModel(model, message, files, destination);
+        const remaining = await missingModelAssets(model, destination);
         return remaining.length
           ? model.title + '仍缺少 ' + remaining.map(file => file.name).join('、') + '。'
-          : model.title + '已安装。';
+          : model.title + (destination ? '已安装，可跨站复用。' : '已安装。');
       };
-      const download = button('下载', () => void run(() => install()));
-      download.disabled = available || active || processing;
+      const download = button(migrate ? '迁移到共享缓存' : '下载', () => void run(install));
+      download.disabled = (available && !migrate) || active || processing;
       const importFiles = button('导入', () => fileInput.click());
       importFiles.disabled = active || processing;
       fileInput.onchange = () => {
         const files = fileInput.files;
-        if (files?.length) void run(() => install(files));
+        if (files?.length) void run(destination => install(destination, files));
       };
-      const del = button('删除', () => void run(async () => {
-        await deleteModel(model);
+      const del = button('删除', () => void run(async destination => {
+        await deleteModel(model, destination);
         return model.title + '缓存已删除。';
       }));
       del.disabled = active || processing;

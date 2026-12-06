@@ -1,4 +1,5 @@
 import type { Model } from './models';
+import type { ModelCacheConnection } from './model-cache-port';
 
 export const rate = 16_000;
 
@@ -32,7 +33,7 @@ export interface Cue {
 
 export type WorkerInput =
   | { type: 'probe'; checkGpu: boolean }
-  | { type: 'load'; settings: Settings }
+  | { type: 'load'; settings: Settings; cache?: ModelCacheConnection }
   | { type: 'transcribe'; generation: number; segment: AudioChunk }
   | { type: 'translate'; generation: number; cue: Cue };
 
@@ -46,8 +47,8 @@ export type WorkerOutput =
   | { type: 'translation-result'; generation: number; cue?: Cue; error?: string };
 
 export type InferenceWorkerInput =
-  | { type: 'load-translation'; model: Model; prefix: string; device: 'webgpu' | 'wasm' }
-  | { type: 'load-sensevoice'; language: Language }
+  | { type: 'load-translation'; model: Model; prefix: string; device: 'webgpu' | 'wasm'; cache?: ModelCacheConnection }
+  | { type: 'load-sensevoice'; language: Language; cache?: ModelCacheConnection }
   | { type: 'translate'; text: string }
   | { type: 'transcribe'; pcm: Float32Array };
 export type InferenceWorkerOutput = { text: string } | { error: string };
