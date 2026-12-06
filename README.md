@@ -4,7 +4,7 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 ## 使用
 
-1. 在 ScriptCat 导入构建好的 `LocalCue.user.js`，刷新 YouTube 播放页。
+1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
 3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。每项展开 **模型文件** 可看到对应文件，手动导入可分次完成。
 4. 点 **启动字幕**。切换源语言或模型时会重建推理会话。切到仅原文时，可同时关闭翻译以节省内存和算力。
@@ -32,7 +32,9 @@ npm test
 npm run build
 ```
 
-脚本位于 `dist/LocalCue.user.js`。主脚本、Worker、AudioWorklet 和两套推理的 JavaScript 胶水都在该文件内。
+脚本位于 `dist/LocalCue.user.js`。主脚本、Worker、AudioWorklet 和两套推理的 JavaScript 胶水都在该文件内。`dist/LocalCue.meta.js` 提供 ScriptCat 检查更新所需的元数据。
+
+GitHub Actions 会在 PR 和 `main` 更新时执行类型检查、测试、构建并上传产物。发布时先更新 `package.json` 和 `package-lock.json` 的版本并合入 `main`，再推送对应的 `vX.Y.Z` 标签，或从该提交创建 `release/vX.Y.Z` 分支。发布工作流通过检查后，将同一份构建产物上传到 GitHub Releases。
 
 浏览器验证入口为 `tests/browser-run.mjs`。传入 `LOCALCUE_TEST_VIDEO` 指向含英语旁白的本地 WebM，使用 `CHROMIUM` 指定浏览器。通过 `LOCALCUE_TEST_WEIGHTS` 可提供权重，并用 `--whisper` 切换识别引擎。脚本在缓存权重后阻止外部请求并检查输出、拖动、暂停与恢复。使用 `--youtube` 可记录桌面 Chromium 隔离环境下的页面行为。
 

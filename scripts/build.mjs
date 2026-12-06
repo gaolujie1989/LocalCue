@@ -112,10 +112,13 @@ const worker = await bundle('src/worker.ts', {
   }],
 });
 
+const releaseAssets = 'https://github.com/gaolujie1989/LocalCue/releases/latest/download/';
 const metadata = `// ==UserScript==
 // @name         LocalCue
 // @namespace    https://github.com/gaolujie1989/LocalCue
 // @version      ${pkg.version}
+// @updateURL    ${releaseAssets}LocalCue.meta.js
+// @downloadURL  ${releaseAssets}LocalCue.user.js
 // @description  在浏览器内转写与翻译视频声音，生成实时双语字幕
 // @match        http://*/*
 // @match        https://*/*
@@ -140,5 +143,6 @@ const notices = [...new Set([sherpaLicense, ...dependencyLicenses, await vendor(
   .map(license => '/*!\n' + license.replaceAll('*/', '* /') + '\n*/\n').join('');
 await mkdir('dist', { recursive: true });
 await writeFile('dist/LocalCue.user.js', metadata + main + notices);
+await writeFile('dist/LocalCue.meta.js', metadata);
 await writeFile('dist/worker.mjs', worker);
 console.log('Built dist/LocalCue.user.js');

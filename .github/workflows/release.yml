@@ -1,0 +1,73 @@
+name: Release userscript
+
+on:
+  push:
+    tags: ['v*']
+  create:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'create' && startsWith(github.ref, 'refs/heads/release/v'))
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-userscript
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: userscript
+          path: dist
+      - name: Validate version and source commit
+        id: version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#release/}"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$tag" == "v$(jq -r .version package.json)" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          for file in dist/LocalCue.{user,meta}.js; do
+            [[ "$(awk '$2 == "@version" { print $3 }' "$file")" == "${tag#v}" ]]
+          done
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - name: Publish the checked userscript
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+          fi
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+
+          if gh release view "$TAG" --json isDraft,assets > release-state.json 2>/dev/null; then
+            if [[ "$(jq -r .isDraft release-state.json)" == false ]]; then
+              jq -e '[.assets[].name] | (index("LocalCue.user.js") != null and index("LocalCue.meta.js") != null)' release-state.json
+              exit
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "LocalCue $TAG" --generate-notes
+          fi
+
+          gh release upload "$TAG" dist/LocalCue.user.js dist/LocalCue.meta.js --clobber
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,assets,url | tee release-state.json
+          jq -e '.isDraft == false and ([.assets[].name] | (index("LocalCue.user.js") != null and index("LocalCue.meta.js") != null))' release-state.json
