@@ -131,6 +131,8 @@ const metadata = `// ==UserScript==
 // @connect      huggingface.co
 // @connect      hf.co
 // @connect      cdn.jsdelivr.net
+// @connect      github.com
+// @connect      release-assets.githubusercontent.com
 // ==/UserScript==
 `;
 

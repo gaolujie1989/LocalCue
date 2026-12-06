@@ -1,6 +1,6 @@
 import workerCode from 'inline:worker';
 import { blobScript, errorText, openCapture, type CaptureState } from './capture';
-import { selectedModels, translationModels } from './models';
+import { selectedModels, translationModel } from './models';
 import { createPanel, loadSettings } from './panel';
 import { findPlayers, isAd, playerIdentity } from './players';
 import { measurePcm } from './probe';
@@ -47,7 +47,7 @@ function tell(message: WorkerInput, transfer?: Transferable[]) {
 }
 
 function renderCue() {
-  const display = translationError || !translationModels(settings).length ? 'original' : settings.display;
+  const display = translationError || !translationModel(settings) ? 'original' : settings.display;
   const native = attached && (document.fullscreenElement === attached ||
     (attached as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen);
   if (activeTrack) {
@@ -367,7 +367,7 @@ function reconcile() {
       panel.message(reason + '。' + (wasmOK ? 'Worker 和 WASM 已启动。' : ''));
     }
   } else if (modelState === 'ready' && lastSound) {
-    panel.message(translationError || (translationModels(settings).length ? '本地双语字幕运行中。' : '本地原文字幕运行中。'));
+    panel.message(translationError || (translationModel(settings) ? '本地双语字幕运行中。' : '本地原文字幕运行中。'));
   }
   panel.position(attached);
 }

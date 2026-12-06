@@ -1,7 +1,7 @@
 import { env, pipeline } from '@huggingface/transformers';
 import { startSherpa } from 'inline:sherpa';
 import ortGlue from 'inline:ort-glue';
-import { english, ort, sense, translationModels, whisper, type Model } from './models';
+import { english, ort, sense, translationModel, whisper, type Model } from './models';
 import { rate, type Settings } from './protocol';
 import { readAsset, requireAsset } from './storage';
 
@@ -54,7 +54,8 @@ export async function loadAsr(settings: Settings): Promise<Transcribe> {
     };
   }
 
-  await initializeOrt([whisper, ...translationModels(settings)]);
+  const translation = translationModel(settings);
+  await initializeOrt(translation ? [whisper, translation] : [whisper]);
   const recognizer = await pipeline('automatic-speech-recognition', whisper.id, { ...options, revision: whisper.revision });
   return async audio => {
     const result = await recognizer(audio, { language: settings.language, task: 'transcribe', max_new_tokens: 96 });
@@ -63,23 +64,14 @@ export async function loadAsr(settings: Settings): Promise<Transcribe> {
 }
 
 export async function loadTranslation(settings: Settings): Promise<Translate | undefined> {
-  const models = translationModels(settings);
-  if (!models.length) return;
-  if (settings.asr === 'sensevoice') await initializeOrt(models);
-  const translators: Array<{ run: TranslationPipeline; prefix: string }> = [];
-  for (const model of models) {
-    const translator = await pipeline('translation', model.id, { ...options, revision: model.revision });
-    translators.push({
-      run: translator as unknown as TranslationPipeline,
-      prefix: model.id === english.id ? '>>cmn_Hans<< ' : '',
-    });
-  }
+  const model = translationModel(settings);
+  if (!model) return;
+  if (settings.asr === 'sensevoice') await initializeOrt([model]);
+  const translator = await pipeline('translation', model.id, { ...options, revision: model.revision });
+  const run = translator as unknown as TranslationPipeline;
+  const prefix = model.id === english.id ? '>>cmn_Hans<< ' : '';
   return async text => {
-    for (const { run, prefix } of translators) {
-      const result = await run(prefix + text, { max_new_tokens: 128 });
-      text = result[0]?.translation_text.trim() ?? '';
-      if (!text) break;
-    }
-    return text;
+    const result = await run(prefix + text, { max_new_tokens: 128 });
+    return result[0]?.translation_text.trim() ?? '';
   };
 }

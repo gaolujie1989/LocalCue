@@ -1,4 +1,4 @@
-import type { Language, Settings } from './protocol';
+import type { Asr, Language, Settings } from './protocol';
 
 export const senseRoot = 'https://huggingface.co/cormort/sherpa-sensevoice/resolve/3b7569e74597c49830c6d7c657d2d5d5ef035627/';
 const ortVersion = '1.22.0-dev.20250409-89f8206ba4';
@@ -49,26 +49,67 @@ export const ort = {
 
 export const whisper = transformer('Whisper Base 多语种', 'whisper-base', '64da57285918e20ea79ea5c88eed7197933abaa8', [...sharedFiles, 'preprocessor_config.json']);
 export const english = transformer('英语 → 简体中文', 'opus-mt-en-zh', '046f55aec303cdee3e0318604406d4df20f1e8ea');
-const pivots = {
-  ja: transformer('日语 → 英语', 'opus-mt-ja-en', '1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16'),
-  ko: transformer('韩语 → 英语', 'opus-mt-ko-en', 'd9fa1ac6008242100fecb4fff9b0a5917a1be81f'),
-  de: transformer('德语 → 英语', 'opus-mt-de-en', '399dfd68706739fffd503f876093e455ae268a06'),
+const directModelRelease = 'https://github.com/gaolujie1989/LocalCue/releases/download/translation-models-v1/';
+
+function directTranslation(language: 'ja' | 'ko', title: string, revision: string): Model {
+  const name = 'opus-mt-' + language + '-zh';
+  const id = 'shun89/' + name;
+  const root = 'https://huggingface.co/' + id + '/resolve/' + revision + '/';
+  return {
+    id, title, revision,
+    assets: sharedFiles.map(path => {
+      const file = asset(root, path);
+      const nameOnRelease = name + '-' + file.name;
+      return { key: file.key, name: nameOnRelease, url: directModelRelease + nameOnRelease };
+    }),
+  };
+}
+
+const translations = {
+  en: english,
+  ja: directTranslation('ja', '日语 → 简体中文', '0728b51b9be02330f7bce262a4d47f611fd3a2a4'),
+  ko: directTranslation('ko', '韩语 → 简体中文', '8870b77c0d82921af4dbbad4255fe3db5db93e99'),
 };
 
 export const languages: Record<Language, string> = {
-  en: '英语', zh: '普通话', yue: '粤语', ja: '日语', ko: '韩语', de: '德语',
+  en: '英语', ja: '日语', ko: '韩语', zh: '普通话', yue: '粤语', de: '德语',
 };
 
-export function translationModels({ translate, language }: Settings): Model[] {
-  if (!translate || language === 'zh' || language === 'yue') return [];
-  return language === 'en' ? [english] : [pivots[language], english];
+export function supportsTranslation(language: Language): language is keyof typeof translations {
+  return language === 'en' || language === 'ja' || language === 'ko';
 }
 
+export function translationModel({ translate, language }: Settings): Model | undefined {
+  if (translate && supportsTranslation(language)) return translations[language];
+}
+
+export function supportsAsr(model: Asr, language: Language): boolean {
+  return model === 'sensevoice' ? language !== 'de' : language !== 'yue';
+}
+
+export function recommendedAsr(language: Language): Asr {
+  return supportsAsr('sensevoice', language) ? 'sensevoice' : 'whisper';
+}
+
+export const asrEvaluationUrl = 'https://transcriber.tools.ryusei.io/en/models';
+
+// Third-party tests used 100 read-aloud utterances per language. The runtime
+// and builds differ from LocalCue, so the rates are only reference values.
+export const asrErrorRates: Partial<Record<Language, {
+  metric: 'CER' | 'WER';
+  sensevoice: number;
+  whisper: number;
+}>> = {
+  en: { metric: 'WER', sensevoice: 9.0, whisper: 11.5 },
+  ja: { metric: 'CER', sensevoice: 8.6, whisper: 26.3 },
+  ko: { metric: 'CER', sensevoice: 7.9, whisper: 13.7 },
+};
+
 export function selectedModels(settings: Settings): Model[] {
-  const translations = translationModels(settings);
+  const translation = translationModel(settings);
   return [
     settings.asr === 'sensevoice' ? sense : whisper,
-    ...translations,
-    ...(settings.asr === 'whisper' || translations.length ? [ort] : []),
+    ...(translation ? [translation] : []),
+    ...(settings.asr === 'whisper' || translation ? [ort] : []),
   ];
 }

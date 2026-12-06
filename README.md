@@ -4,22 +4,22 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 ## 使用
 
-1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 YouTube 播放页。
+1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 Bilibili 或 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
 3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。每项展开 **模型文件** 可看到对应文件，手动导入可分次完成。
 4. 点 **启动字幕**。切换源语言或模型时会重建推理会话。切到仅原文时，可同时关闭翻译以节省内存和算力。
 
-YouTube 优先使用主播放器。其他站点会列出可见的原生 HTML5 视频。有多个播放器时可在设置里选择。模型缓存按站点来源隔离，`www.youtube.com` 和 `m.youtube.com` 各自保存在 IndexedDB。ScriptCat 的语言与模型偏好可跨站点复用。
+Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的原生 HTML5 视频。有多个播放器时可在设置里选择。切换源语言时会自动选中推荐的识别模型，用户仍可手动换模型。下拉框中的 CER 和 WER 是 [第三方朗读评测](https://transcriber.tools.ryusei.io/en/models) 的识别错误率，评测使用的推理环境与 LocalCue 不同。模型缓存按站点来源隔离，`www.youtube.com` 和 `m.youtube.com` 各自保存在 IndexedDB。ScriptCat 的语言与模型偏好可跨站点复用。
 
 | 源语言 | 识别 | 中文翻译 |
 | --- | --- | --- |
 | 英语 | SenseVoice 或 Whisper Base | 英语 → 简体中文 |
-| 日语、韩语 | SenseVoice 或 Whisper Base | 源语言 → 英语 → 简体中文 |
-| 德语 | Whisper Base | 德语 → 英语 → 简体中文 |
+| 日语、韩语 | SenseVoice 或 Whisper Base | 直接译为简体中文 |
+| 德语 | Whisper Base | 显示原文 |
 | 普通话 | SenseVoice 或 Whisper Base | 显示原文 |
 | 粤语 | SenseVoice | 显示原文 |
 
-首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板会显示可观测的失败原因。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
+日语和韩语各自使用独立的 [直译 ONNX 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)，两套直译权重各约 148 MB，按所选语言安装。英语继续使用英译中模型。首次下载只请求模型和推理运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能对加密媒体、跨域音轨、Blob Worker 或 AudioWorklet 限制访问。检测面板会显示可观测的失败原因。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
 
 ## 构建与验证
 
@@ -36,10 +36,10 @@ npm run build
 
 GitHub Actions 会在 PR 和 `main` 更新时执行类型检查、测试、构建并上传产物。发布时先更新 `package.json` 和 `package-lock.json` 的版本并合入 `main`，再推送对应的 `vX.Y.Z` 标签，或从该提交创建 `release/vX.Y.Z` 分支。发布工作流通过检查后，将同一份构建产物上传到 GitHub Releases。
 
-浏览器验证入口为 `tests/browser-run.mjs`。传入 `LOCALCUE_TEST_VIDEO` 指向含英语旁白的本地 WebM，使用 `CHROMIUM` 指定浏览器。通过 `LOCALCUE_TEST_WEIGHTS` 可提供权重，并用 `--whisper` 切换识别引擎。脚本在缓存权重后阻止外部请求并检查输出、拖动、暂停与恢复。使用 `--youtube` 可记录桌面 Chromium 隔离环境下的页面行为。
+浏览器验证入口为 `tests/browser-run.mjs`。传入 `LOCALCUE_TEST_VIDEO` 指向含英语旁白的本地 WebM，使用 `CHROMIUM` 指定浏览器。通过 `LOCALCUE_TEST_WEIGHTS` 可提供权重，并用 `--whisper` 切换识别引擎。脚本在缓存权重后阻止外部请求并检查输出、拖动、暂停与恢复。使用 `--bilibili` 或 `--youtube` 可记录桌面 Chromium 隔离环境下的页面行为。日语、韩语测试权重放在 `LOCALCUE_TEST_WEIGHTS/translation-models-v1/`。
 
-桌面 Chromium 已验证同源 HTML5 视频的非静音 PCM、SenseVoice 与 Whisper 的英中字幕，加上日语和韩语经英语译中。缓存权重后测试了无外部请求的推理，以及拖动进度、暂停和恢复。
+桌面 Chromium 已验证同源 HTML5 视频的非静音 PCM、SenseVoice 与 Whisper 的英中字幕，以及日语、韩语直接译中。缓存权重后测试了无外部请求的推理，以及拖动进度、暂停和恢复。
 
-在桌面 Chromium 的隔离执行环境中，YouTube 播放页的 CSP 拦截了 Blob Worker，AudioWorklet 也未能加载。这个实验未运行安卓 Edge 上的 ScriptCat。YouTube 实际音轨和连续 10 分钟的表现仍需真机验收。
+在桌面 Chromium 的隔离执行环境中，YouTube 播放页的 CSP 拦截了 Blob Worker，AudioWorklet 也未能加载。Bilibili 的实际采音结果取决于浏览器能否播放视频并提供有效 PCM。安卓 Edge 上的 ScriptCat 和连续 10 分钟的表现仍需真机验收。
 
 模型与运行时许可参见 [SenseVoice 浏览器资源](https://huggingface.co/cormort/sherpa-sensevoice)、[Transformers.js](https://github.com/huggingface/transformers.js) 和 [ONNX Runtime](https://onnxruntime.ai/)。

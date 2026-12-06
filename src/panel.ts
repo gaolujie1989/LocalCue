@@ -1,5 +1,7 @@
 import { deleteModel, hasModel, installModel } from './storage';
-import { languages, selectedModels, translationModels } from './models';
+import {
+  asrErrorRates, asrEvaluationUrl, languages, recommendedAsr, selectedModels, supportsAsr, supportsTranslation, translationModel,
+} from './models';
 import type { Cue, Display, Settings } from './protocol';
 
 export const defaults: Settings = { language: 'en', asr: 'sensevoice', translate: true, display: 'dual' };
@@ -15,7 +17,7 @@ export function loadSettings(): Settings {
     const language = saved?.language && Object.hasOwn(languages, saved.language) ? saved.language : defaults.language;
     return {
       language,
-      asr: language === 'de' || (language !== 'yue' && saved?.asr === 'whisper') ? 'whisper' : 'sensevoice',
+      asr: (saved?.asr === 'sensevoice' || saved?.asr === 'whisper') && supportsAsr(saved.asr, language) ? saved.asr : recommendedAsr(language),
       translate: typeof saved?.translate === 'boolean' ? saved.translate : defaults.translate,
       display: saved?.display === 'original' || saved?.display === 'translated' ? saved.display : defaults.display,
     };
@@ -67,6 +69,7 @@ label { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap
 select { min-width: 0; width: 100%; }
 .status { display: block; min-height: 1.3em; overflow-wrap: anywhere; }
 .route { color: #b0c7db; margin: 6px 0; }
+.reference { display: block; color: #a6d1ff; font-size: 12px; margin-bottom: 7px; }
 .models { display: grid; gap: 9px; margin: 8px 0; }
 .model { border-top: 1px solid #33435b; padding-top: 7px; }
 .model div { margin-bottom: 5px; }
@@ -102,6 +105,11 @@ export function createPanel(
   const status = element('output', '请选择一个视频。');
   status.className = 'status';
   status.setAttribute('aria-live', 'polite');
+  const reference = element('a', '识别错误率来自第三方朗读评测');
+  reference.className = 'reference';
+  reference.href = asrEvaluationUrl;
+  reference.target = '_blank';
+  reference.rel = 'noopener noreferrer';
   const route = element('div');
   route.className = 'route';
   const meter = element('output');
@@ -118,7 +126,7 @@ export function createPanel(
   toggle.className = 'primary';
   actions.append(toggle, button('设置', () => { box.hidden = !box.hidden; }));
   const probe = button('检测采音', () => onAction('probe'));
-  box.append(player.label, source.label, asr.label, translation.label, layout.label, route, probe, models, status, meter);
+  box.append(player.label, source.label, asr.label, reference, translation.label, layout.label, route, probe, models, status, meter);
   dock.append(box, actions);
 
   const captions = element('div');
@@ -164,10 +172,7 @@ export function createPanel(
   async function renderModels() {
     const version = ++renderVersion;
     const selected = selectedModels(settings);
-    const translations = translationModels(settings);
-    route.textContent = translations.length === 2
-      ? languages[settings.language] + ' → 英语 → 简体中文'
-      : translations.length ? translations[0].title : '当前仅生成原文字幕';
+    route.textContent = translationModel(settings)?.title ?? '当前仅生成原文字幕';
     let availability: boolean[];
     try { availability = await Promise.all(selected.map(hasModel)); }
     catch (error) { if (version === renderVersion) message(String(error)); return; }
@@ -223,7 +228,8 @@ export function createPanel(
   function refreshControls() {
     toggle.disabled = processing;
     probe.disabled = processing;
-    for (const control of [source.control, asr.control, translation.control, layout.control]) control.disabled = processing;
+    for (const control of [source.control, asr.control, layout.control]) control.disabled = processing;
+    translation.control.disabled = processing || !supportsTranslation(settings.language);
     for (const control of models.querySelectorAll('button')) control.disabled = true;
   }
 
@@ -239,16 +245,25 @@ export function createPanel(
   function reflectSettings() {
     source.control.value = settings.language;
     asr.control.value = settings.asr;
-    asr.control.options[0].disabled = settings.language === 'de';
-    asr.control.options[1].disabled = settings.language === 'yue';
-    translation.control.value = settings.translate ? 'on' : 'off';
+    const recommendation = recommendedAsr(settings.language);
+    const errorRates = asrErrorRates[settings.language];
+    for (const option of asr.control.options) {
+      const model = option.value as Settings['asr'];
+      option.disabled = !supportsAsr(model, settings.language);
+      const name = model === 'sensevoice' ? 'SenseVoice Small' : 'Whisper Base';
+      const label = model === recommendation ? '（推荐）' : '';
+      const error = errorRates ? ' · ' + errorRates.metric + ' ' + errorRates[model].toFixed(1) + '%' : '';
+      option.textContent = name + label + error;
+    }
+    reference.hidden = !errorRates;
+    translation.control.disabled = processing || !supportsTranslation(settings.language);
+    translation.control.value = settings.translate && supportsTranslation(settings.language) ? 'on' : 'off';
     layout.control.value = settings.display;
   }
 
   source.control.onchange = () => {
     const language = source.control.value as Settings['language'];
-    const engine = language === 'de' ? 'whisper' : language === 'yue' ? 'sensevoice' : settings.asr;
-    commit({ ...settings, language, asr: engine });
+    commit({ ...settings, language, asr: recommendedAsr(language) });
   };
   asr.control.onchange = () => commit({ ...settings, asr: asr.control.value as Settings['asr'] });
   translation.control.onchange = () => commit({ ...settings, translate: translation.control.value === 'on' });

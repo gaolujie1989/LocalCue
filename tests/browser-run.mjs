@@ -12,13 +12,17 @@ const videoPath = resolve(process.env.LOCALCUE_TEST_VIDEO);
 const videoSize = (await stat(videoPath)).size;
 const weightsPath = process.env.LOCALCUE_TEST_WEIGHTS;
 const youtube = process.argv.includes('--youtube');
+const bilibili = process.argv.includes('--bilibili');
+const remote = youtube || bilibili;
 const language = process.env.LOCALCUE_TEST_LANGUAGE || 'en';
 const settings = { language, asr: process.argv.includes('--whisper') ? 'whisper' : 'sensevoice', translate: true, display: 'dual' };
 const testModels = weightsPath ? modelCatalog.selectedModels(settings) : [];
 const files = new Map();
 for (const model of testModels) {
   for (const asset of model.assets) {
-    const path = model.id.startsWith('Xenova/')
+    const path = model.id.startsWith('shun89/')
+      ? resolve(weightsPath, 'translation-models-v1', asset.name)
+      : model.id.startsWith('Xenova/')
       ? resolve(weightsPath, model.id.split('/')[1], ...(asset.name.endsWith('.onnx') ? ['onnx'] : []), asset.name)
       : resolve(weightsPath, '..', ...(model.id === 'sensevoice' ? ['sense'] : []), asset.name);
     files.set(asset.key, path);
@@ -59,11 +63,11 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   ignoreDefaultArgs: ['--mute-audio'],
   args: ['--autoplay-policy=no-user-gesture-required'],
-  proxy: youtube && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,
+  proxy: remote && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,
 });
 
 try {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: bilibili ? 'zh-CN' : undefined });
   await context.addInitScript({ content: 'localStorage.setItem("localcue-settings", ' + JSON.stringify(JSON.stringify(settings)) + ');' });
   const page = await context.newPage();
   page.on('pageerror', error => console.log('Page error', error.message));
@@ -72,10 +76,10 @@ try {
   });
   const urls = youtube
     ? ['https://www.youtube.com/watch?v=jNQXAC9IVRw', 'https://m.youtube.com/watch?v=jNQXAC9IVRw']
-    : [origin];
+    : bilibili ? ['https://www.bilibili.com/video/BV11dZkYmEdj/'] : [origin];
   for (const url of urls) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    if (youtube) {
+    if (remote) {
       const session = await context.newCDPSession(page);
       const { frameTree } = await session.send('Page.getFrameTree');
       const world = await session.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'LocalCue test' });
@@ -87,14 +91,16 @@ try {
       await page.evaluate(script);
     }
     await page.locator('video').first().waitFor({ state: 'visible', timeout: 15000 });
-    if (!youtube) await page.locator('video').evaluate(video => video.play());
+    if (!remote) await page.locator('video').evaluate(video => video.play());
     const panel = page.locator('#localcue');
     await panel.getByRole('button', { name: '设置', exact: true }).click();
     await panel.getByRole('button', { name: '检测采音', exact: true }).click();
-    if (youtube) {
+    if (remote) {
       await page.waitForTimeout(7500);
-      console.log(url, page.url(), await panel.locator('output').allTextContents(),
+      const diagnostics = await panel.locator('output').allTextContents();
+      console.log(url, page.url(), diagnostics,
         await page.locator('video').first().evaluate(video => ({ paused: video.paused, time: video.currentTime, readyState: video.readyState })));
+      if (bilibili) assert.ok(diagnostics.some(line => line.includes('采音通过。')), 'Bilibili did not supply valid PCM.');
       continue;
     }
     await panel.getByText('采音通过。已收到有效 PCM，Worker 与 WASM 已启动。').waitFor({ timeout: 12000 });
