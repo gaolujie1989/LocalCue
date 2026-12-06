@@ -28,7 +28,6 @@ for (const model of testModels) {
     files.set(asset.key, path);
   }
 }
-const fileRoutes = Array.from(files.entries());
 const script = await readFile('dist/LocalCue.user.js', 'utf8');
 
 const server = createServer(async (request, response) => {
@@ -41,16 +40,6 @@ const server = createServer(async (request, response) => {
       ...(range ? { 'content-range': `bytes ${start}-${end}/${videoSize}` } : {}),
     });
     createReadStream(videoPath, { start, end }).pipe(response);
-    return;
-  }
-  if (request.url?.startsWith('/model/')) {
-    const index = Number(request.url.split('/').at(-1));
-    const file = fileRoutes[index]?.[1];
-    try {
-      const size = (await stat(file)).size;
-      response.writeHead(200, { 'content-length': size, 'content-type': 'application/octet-stream' });
-      createReadStream(file).pipe(response);
-    } catch { response.writeHead(404).end(); }
     return;
   }
   response.writeHead(200, { 'content-type': 'text/html' }).end(
@@ -112,28 +101,15 @@ try {
     assert.equal(await page.locator('video').evaluate(video => video.paused || video.muted), false);
     await panel.getByRole('button', { name: '停止字幕', exact: true }).click();
     console.log('P0 passed: nonzero 16 kHz PCM, Worker and WASM, playback continues.');
-    if (!fileRoutes.length) continue;
+    if (!testModels.length) continue;
 
-    await page.evaluate(async keys => {
-      const request = indexedDB.open('localcue-models', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('files');
-      const db = await new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+    for (const model of testModels) {
+      const row = panel.locator('.model').filter({ hasText: model.title });
+      await row.locator('input[type=file]').setInputFiles(model.assets.map(asset => files.get(asset.key)));
+      await row.getByText(model.title + ' · 已安装', { exact: true }).waitFor({ timeout: 30000 }).catch(async error => {
+        throw new Error((await panel.locator('output').allTextContents()).join(' | '), { cause: error });
       });
-      for (const [index, key] of keys.entries()) {
-        const result = await fetch('/model/' + index);
-        if (!result.ok) throw new Error('Test model fixture missing: ' + key);
-        const data = await result.blob();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction('files', 'readwrite');
-          tx.objectStore('files').put(data, key);
-          tx.oncomplete = resolve;
-          tx.onabort = () => reject(tx.error);
-        });
-      }
-      db.close();
-    }, fileRoutes.map(([key]) => key));
+    }
 
     await page.locator('video').evaluate(async video => {
       const local = await fetch('/video.webm');

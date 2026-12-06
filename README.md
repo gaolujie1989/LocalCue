@@ -8,7 +8,7 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 Bilibili 或 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
-3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。每项展开 **模型文件** 可看到对应文件，手动导入可分次完成。
+3. 在 **设置** 下载或导入所选模型。默认英语双语需要 SenseVoice Small、英语译中文和 ONNX Runtime 三项，首次下载约 382 MB。在模型行点 **下载** 会自动写入当前站点的缓存，等状态显示 **已安装** 后即可使用。通过 **模型文件** 链接下载到设备的文件需要在同一站点手动 **导入**。SenseVoice 需要两个文件，可以分次导入，点击 **下载** 时也会跳过已经保存且大小正确的文件。
 4. 点 **启动字幕**。切换源语言或模型时会重建推理会话。切到仅原文时，可同时关闭翻译以节省内存和算力。
 
 Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的原生 HTML5 视频。有多个播放器时可在设置里选择。切换源语言时会自动选中推荐的识别模型，用户仍可手动换模型。下拉框中的 CER 和 WER 是 [第三方朗读评测](https://transcriber.tools.ryusei.io/en/models) 的识别错误率，评测使用的推理环境与 LocalCue 不同。模型缓存按站点来源隔离，`www.youtube.com` 和 `m.youtube.com` 各自保存在 IndexedDB。ScriptCat 的语言与模型偏好可跨站点复用。

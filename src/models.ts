@@ -7,6 +7,8 @@ export interface Asset {
   key: string;
   name: string;
   url: string;
+  bytes?: number;
+  contentPrefix?: string;
 }
 
 export interface Model {
@@ -36,8 +38,12 @@ export const sense = {
   id: 'sensevoice',
   title: 'SenseVoice Small INT8',
   assets: [
-    asset(senseRoot, 'sherpa-onnx-wasm-main-vad-asr.wasm'),
-    asset(senseRoot, 'sherpa-onnx-wasm-main-vad-asr.data'),
+    { ...asset(senseRoot, 'sherpa-onnx-wasm-main-vad-asr.wasm'), bytes: 11_722_172 },
+    {
+      ...asset(senseRoot, 'sherpa-onnx-wasm-main-vad-asr.data'),
+      bytes: 239_549_735,
+      contentPrefix: '<unk> 0\n<s> 1\n</s> 2\n',
+    },
   ],
 };
 

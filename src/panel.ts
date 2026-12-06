@@ -1,4 +1,5 @@
-import { deleteModel, hasModel, installModel } from './storage';
+import { deleteModel, installModel, missingModelAssets } from './storage';
+import type { Asset } from './models';
 import {
   asrErrorRates, asrEvaluationUrl, languages, recommendedAsr, selectedModels, supportsAsr, supportsTranslation, translationModel,
 } from './models';
@@ -173,26 +174,28 @@ export function createPanel(
     const version = ++renderVersion;
     const selected = selectedModels(settings);
     route.textContent = translationModel(settings)?.title ?? '当前仅生成原文字幕';
-    let availability: boolean[];
-    try { availability = await Promise.all(selected.map(hasModel)); }
+    let missing: Asset[][];
+    try { missing = await Promise.all(selected.map(missingModelAssets)); }
     catch (error) { if (version === renderVersion) message(String(error)); return; }
     if (version !== renderVersion) return;
     models.replaceChildren();
     for (const [index, model] of selected.entries()) {
       const row = element('div');
       row.className = 'model';
-      row.append(element('div', model.title + (availability[index] ? ' · 已安装' : ' · 未安装')));
+      const available = missing[index].length === 0;
+      const savedFiles = model.assets.length - missing[index].length;
+      const label = available ? '已安装' : savedFiles ? `未安装（已保存 ${savedFiles}/${model.assets.length}）` : '未安装';
+      row.append(element('div', model.title + ' · ' + label));
       const fileInput = element('input');
       fileInput.type = 'file';
       fileInput.multiple = true;
       fileInput.hidden = true;
-      const run = async (operation: () => Promise<void>) => {
+      const run = async (operation: () => Promise<string>) => {
         if (processing || active) return;
         processing = true;
         refreshControls();
         try {
-          await operation();
-          message(await hasModel(model) ? model.title + '已安装。' : '缓存已更新。');
+          message(await operation());
         } catch (error) {
           message((error as DOMException)?.name === 'QuotaExceededError' ? '当前站点的缓存空间不足。' : String(error));
         } finally {
@@ -201,15 +204,25 @@ export function createPanel(
           void renderModels();
         }
       };
-      const download = button('下载', () => void run(() => installModel(model, message)));
-      download.disabled = availability[index] || active || processing;
+      const install = async (files?: FileList) => {
+        await installModel(model, message, files);
+        const remaining = await missingModelAssets(model);
+        return remaining.length
+          ? model.title + '仍缺少 ' + remaining.map(file => file.name).join('、') + '。'
+          : model.title + '已安装。';
+      };
+      const download = button('下载', () => void run(() => install()));
+      download.disabled = available || active || processing;
       const importFiles = button('导入', () => fileInput.click());
       importFiles.disabled = active || processing;
       fileInput.onchange = () => {
         const files = fileInput.files;
-        if (files?.length) void run(() => installModel(model, message, files));
+        if (files?.length) void run(() => install(files));
       };
-      const del = button('删除', () => void run(() => deleteModel(model)));
+      const del = button('删除', () => void run(async () => {
+        await deleteModel(model);
+        return model.title + '缓存已删除。';
+      }));
       del.disabled = active || processing;
       const links = element('details');
       links.append(element('summary', '模型文件'));

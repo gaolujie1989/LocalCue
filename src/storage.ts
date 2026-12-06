@@ -35,6 +35,7 @@ async function write(operation: (store: IDBObjectStore) => void): Promise<void> 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(storeName, 'readwrite');
     transaction.oncomplete = () => resolve();
+    transaction.onerror = event => reject((event.target as IDBRequest).error ?? transaction.error);
     transaction.onabort = () => reject(transaction.error);
     operation(transaction.objectStore(storeName));
   });
@@ -47,15 +48,25 @@ export function readAsset(key: string): Promise<Blob | undefined> {
 export async function requireAsset(asset: Asset): Promise<Blob> {
   const file = await readAsset(asset.key);
   if (!file) throw new Error('缺少模型文件 ' + asset.name);
+  await checkFile(asset, file);
   return file;
 }
 
 async function hasAsset(asset: Asset) {
+  if (asset.bytes !== undefined) {
+    const file = await readAsset(asset.key);
+    return file?.size === asset.bytes && await matchesContentPrefix(asset, file);
+  }
   return await read(store => store.count(asset.key)) > 0;
 }
 
+export async function missingModelAssets(model: Model): Promise<Asset[]> {
+  const available = await Promise.all(model.assets.map(hasAsset));
+  return model.assets.filter((_, index) => !available[index]);
+}
+
 export async function hasModel(model: Model): Promise<boolean> {
-  return (await Promise.all(model.assets.map(hasAsset))).every(Boolean);
+  return (await missingModelAssets(model)).length === 0;
 }
 
 export async function deleteModel(model: Model): Promise<void> {
@@ -65,57 +76,81 @@ export async function deleteModel(model: Model): Promise<void> {
 declare function GM_xmlhttpRequest(options: {
   method: string; url: string; responseType: 'blob'; anonymous: boolean;
   onload: (result: { status: number; response: Blob | ArrayBuffer }) => void;
-  onerror: () => void; ontimeout: () => void; timeout: number;
+  onerror: () => void; ontimeout: () => void; onabort: () => void; timeout: number;
   onprogress: (progress: { loaded: number; total: number }) => void;
 }): void;
 
-async function downloadAsset(asset: Asset, progress: (loaded: number, total: number) => void): Promise<Blob> {
-  let response: Response;
-  try {
-    response = await fetch(asset.url, { credentials: 'omit' });
-  } catch (error) {
-    if (typeof GM_xmlhttpRequest !== 'function') throw error;
-    return new Promise((resolve, reject) => {
-      const failed = () => reject(new Error('下载失败，可以手动下载后导入 ' + asset.name));
-      GM_xmlhttpRequest({
-        method: 'GET', url: asset.url, responseType: 'blob', anonymous: true, timeout: 300000,
-        onload: result => {
-          if (result.status >= 200 && result.status < 300) {
-            resolve(result.response instanceof Blob ? result.response : new Blob([result.response]));
-          } else failed();
-        },
-        onerror: failed, ontimeout: failed, onprogress: info => progress(info.loaded, info.total),
-      });
-    });
-  }
-  if (!response.ok) throw new Error('下载失败 HTTP ' + response.status + ' ' + asset.name);
+type Progress = (loaded: number, total: number) => void;
+
+async function fetchAsset(asset: Asset, progress: Progress): Promise<Blob> {
+  const response = await fetch(asset.url, { credentials: 'omit' });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const total = asset.bytes ?? (Number(response.headers.get('content-length')) || 0);
   if (!response.body) return response.blob();
 
-  const total = Number(response.headers.get('content-length')) || 0;
-  const reader = response.body.getReader();
-  const chunks: BlobPart[] = [];
   let loaded = 0;
   let lastReport = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value as Uint8Array<ArrayBuffer>);
-      loaded += value.byteLength;
+  const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
       if (performance.now() - lastReport > 200) {
         progress(loaded, total);
         lastReport = performance.now();
       }
-    }
-  } finally {
-    reader.releaseLock();
+      controller.enqueue(chunk);
+    },
+  }));
+  // Let the browser assemble and spill the Blob to disk without retaining
+  // a second copy of every chunk in the userscript's JavaScript heap.
+  return new Response(stream).blob();
+}
+
+function downloadViaScriptCat(asset: Asset, progress: Progress): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    GM_xmlhttpRequest({
+      method: 'GET', url: asset.url, responseType: 'blob', anonymous: true, timeout: 300000,
+      onload: ({ status, response }) => {
+        if (status < 200 || status >= 300 || !response) {
+          reject(new Error('脚本猫请求失败（HTTP ' + status + '）'));
+          return;
+        }
+        resolve(response instanceof Blob ? response : new Blob([response]));
+      },
+      onerror: () => reject(new Error('脚本猫网络请求失败')),
+      ontimeout: () => reject(new Error('脚本猫请求超时')),
+      onabort: () => reject(new Error('脚本猫请求已取消')),
+      onprogress: info => progress(info.loaded, asset.bytes ?? info.total),
+    });
+  });
+}
+
+async function downloadAsset(asset: Asset, progress: Progress): Promise<Blob> {
+  try { return await fetchAsset(asset, progress); }
+  catch (error) {
+    if (typeof GM_xmlhttpRequest !== 'function') throw error;
+    progress(0, asset.bytes ?? 0);
+    return downloadViaScriptCat(asset, progress);
   }
-  progress(loaded, total);
-  return new Blob(chunks);
+}
+
+function checkSize(asset: Asset, file: Blob) {
+  if (!file.size) throw new Error('文件为空 ' + asset.name);
+  if (asset.bytes !== undefined && file.size !== asset.bytes) {
+    throw new Error('模型文件不完整。' + asset.name + ' 应为 ' + asset.bytes.toLocaleString() + ' 字节，实际为 ' + file.size.toLocaleString() + ' 字节。');
+  }
+}
+
+function megabytes(bytes: number) {
+  return (bytes / 1_000_000).toFixed(1) + ' MB';
+}
+
+async function matchesContentPrefix(asset: Asset, file: Blob) {
+  if (asset.contentPrefix === undefined) return true;
+  return await file.slice(0, asset.contentPrefix.length).text() === asset.contentPrefix;
 }
 
 async function checkFile(asset: Asset, file: Blob) {
-  if (!file.size) throw new Error('文件为空 ' + asset.name);
+  checkSize(asset, file);
   if (asset.name.endsWith('.json')) {
     try { JSON.parse(await file.text()); }
     catch { throw new Error('无效的 JSON ' + asset.name); }
@@ -124,6 +159,8 @@ async function checkFile(asset: Asset, file: Blob) {
     if (!signature.every((value, index) => value === [0, 97, 115, 109, 1, 0, 0, 0][index]) || signature.length < 8) {
       throw new Error('无效的 WASM ' + asset.name);
     }
+  } else if (asset.contentPrefix !== undefined) {
+    if (!await matchesContentPrefix(asset, file)) throw new Error('模型文件格式不符 ' + asset.name);
   } else if (file.size < 1024 || (await file.slice(0, 64).text()).trimStart().startsWith('<')) {
     throw new Error('无效的模型文件 ' + asset.name);
   }
@@ -134,13 +171,30 @@ export async function installModel(model: Model, report: (message: string) => vo
   if (files && (!imports.size || Array.from(imports).some(([name]) => !model.assets.some(asset => asset.name === name)))) {
     throw new Error('请选择这个模型对应的文件。');
   }
-  for (const asset of model.assets) {
+  for (const [index, asset] of model.assets.entries()) {
     if (files && !imports.has(asset.name)) continue;
     if (!files && await hasAsset(asset)) continue;
-    const file = imports.get(asset.name) ?? await downloadAsset(asset, (loaded, total) => {
-      report(asset.name + ' ' + (loaded / 1_000_000).toFixed(1) + ' MB' + (total ? ' / ' + (total / 1_000_000).toFixed(1) + ' MB' : ''));
-    });
+    const label = '文件 ' + (index + 1) + '/' + model.assets.length + ' · ' + asset.name;
+    let file: Blob | undefined = imports.get(asset.name);
+    if (!file) {
+      report('正在下载 ' + label);
+      try {
+        file = await downloadAsset(asset, (loaded, total) => {
+          report('正在下载 ' + label + ' · ' + megabytes(loaded) + (total ? ' / ' + megabytes(total) : ''));
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error('下载失败。' + label + ' · ' + reason);
+      }
+    }
+    report('正在校验 ' + label);
     await checkFile(asset, file);
-    await write(store => { store.put(file, asset.key); });
+    report('正在保存到当前站点 · ' + label);
+    try { await write(store => { store.put(file, asset.key); }); }
+    catch (error) {
+      if ((error as DOMException)?.name === 'QuotaExceededError') throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error('写入站点缓存失败。' + label + ' · ' + reason);
+    }
   }
 }
