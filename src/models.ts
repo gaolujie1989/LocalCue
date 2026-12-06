@@ -36,7 +36,7 @@ function transformer(title: string, name: string, revision: string, files = shar
 
 export const sense = {
   id: 'sensevoice',
-  title: 'SenseVoice Small INT8',
+  title: 'SenseVoice Small INT8（CPU）',
   assets: [
     { ...asset(senseRoot, 'sherpa-onnx-wasm-main-vad-asr.wasm'), bytes: 11_722_172 },
     {
@@ -44,6 +44,17 @@ export const sense = {
       bytes: 239_549_735,
       contentPrefix: '<unk> 0\n<s> 1\n</s> 2\n',
     },
+  ],
+};
+
+const gpuSenseRoot = 'https://huggingface.co/neavo/SenseVoiceSmall-ONNX-WebGPU-W8A32/resolve/1006fa8a2b61075b3797ad211783caf418554b22/';
+export const gpuSense = {
+  id: 'sensevoice-webgpu',
+  title: 'SenseVoice Small（WebGPU）',
+  assets: [
+    { ...asset(gpuSenseRoot, 'model.w8a32.onnx'), bytes: 267_521_956 },
+    { ...asset(gpuSenseRoot, 'am.mvn'), bytes: 11_203, contentPrefix: '<Nnet>' },
+    { ...asset(gpuSenseRoot, 'tokens.txt'), bytes: 315_894, contentPrefix: '<unk> 0\n<s> 1\n</s> 2\n' },
   ],
 };
 
@@ -136,16 +147,18 @@ export const asrErrorRates: Partial<Record<Language, {
   ko: { metric: 'CER', sensevoice: 7.9, whisper: 13.7 },
 };
 
-export function recognitionModels({ asr }: Settings): Model[] {
-  return asr === 'sensevoice' ? [sense] : [whisper, ort];
+export function recognitionModels({ asr, asrDevice }: Settings): Model[] {
+  if (asr === 'whisper') return [whisper, ort];
+  return asrDevice === 'wasm' ? [sense] : [gpuSense, ort, sense];
 }
 
 export function selectedModels(settings: Settings): Model[] {
   const translation = translationModel(settings);
   const gpu = gpuTranslationModel(settings);
+  const recognition = recognitionModels(settings);
   return [
-    ...recognitionModels(settings),
-    ...(translation && settings.asr === 'sensevoice' ? [ort] : []),
+    ...recognition,
+    ...(translation && !recognition.includes(ort) ? [ort] : []),
     ...(gpu ? [gpu] : []),
     ...(translation ? [translation] : []),
   ];

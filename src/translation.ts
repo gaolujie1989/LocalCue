@@ -1,44 +1,15 @@
-import workerCode from 'inline:translation-worker';
 import { openTranslator } from './engines';
+import { openInferenceWorker } from './inference-client';
 import { english, gpuTranslationModel, ort, translationModel, type Model } from './models';
 import { canUseWebGpu } from './probe';
-import type { Settings, TranslationWorkerInput, TranslationWorkerOutput } from './protocol';
+import type { Settings } from './protocol';
 import { hasModel } from './storage';
 
 type Translate = (text: string) => Promise<string>;
 
 async function openIsolatedTranslator(model: Model, device: 'webgpu' | 'wasm', prefix: string) {
-  const url = URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' }));
-  let worker: Worker;
-  try { worker = new Worker(url, { type: 'module' }); }
-  catch (error) { URL.revokeObjectURL(url); throw error; }
-  const stop = () => { worker.terminate(); URL.revokeObjectURL(url); };
-
-  async function request(message: TranslationWorkerInput, limit: number) {
-    try {
-      return await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error('翻译运行时响应超时。')), limit);
-        const finish = (error?: Error, text = '') => {
-          clearTimeout(timer);
-          worker.onmessage = null;
-          worker.onerror = null;
-          if (error) reject(error);
-          else resolve(text);
-        };
-        worker.onmessage = ({ data }: MessageEvent<TranslationWorkerOutput>) => {
-          if ('error' in data) finish(new Error(data.error));
-          else finish(undefined, data.text);
-        };
-        worker.onerror = event => { event.preventDefault(); finish(new Error(event.message || '翻译 Worker 无法运行。')); };
-        try { worker.postMessage(message); }
-        catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
-      });
-    } catch (error) { stop(); throw error; }
-  }
-
-  await request({ type: 'load', model, device, prefix }, 60_000);
-  URL.revokeObjectURL(url);
-  return (text: string) => request({ type: 'translate', text }, 25_000);
+  const request = await openInferenceWorker({ type: 'load-translation', model, device, prefix }, '翻译');
+  return (text: string) => request({ type: 'translate', text });
 }
 
 export async function loadTranslation(settings: Settings, report: (message: string, parallel?: boolean) => void): Promise<Translate | undefined> {
@@ -67,7 +38,7 @@ export async function loadTranslation(settings: Settings, report: (message: stri
       if (!cpuInstalled) throw error;
       return await openCpu('WebGPU 初始化失败，已回退。');
     }
-    report('翻译使用 WebGPU（Q4），语音识别使用 CPU。', true);
+    report('翻译使用 WebGPU（Q4）。', true);
     let onGpu = true;
     return async text => {
       try { return await translate(text); }

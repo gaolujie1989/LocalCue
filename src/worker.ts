@@ -1,4 +1,4 @@
-import { loadAsr } from './engines';
+import { loadAsr } from './asr';
 import { loadTranslation } from './translation';
 import { canUseWebGpu, testWasm } from './probe';
 import type { WorkerInput, WorkerOutput } from './protocol';
@@ -22,7 +22,7 @@ self.onmessage = async ({ data }: MessageEvent<WorkerInput>) => {
     if (data.checkGpu) post({ type: 'gpu', available: await canUseWebGpu() });
   } else if (data.type === 'load') {
     try {
-      transcribe = await loadAsr(data.settings);
+      transcribe = await loadAsr(data.settings, message => post({ type: 'asr-backend', message }));
       try {
         translate = await loadTranslation(data.settings, (message, parallel = false) => post({ type: 'translation-backend', message, parallel }));
       }

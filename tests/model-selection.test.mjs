@@ -13,7 +13,7 @@ test('each of the three translation languages selects just its direct Chinese mo
     ko: 'shun89/opus-mt-ko-zh',
   };
   for (const [language, id] of Object.entries(ids)) {
-    const settings = { language, asr: recommendedAsr(language), translate: true, translationDevice: 'auto', display: 'dual' };
+    const settings = { language, asr: recommendedAsr(language), asrDevice: 'wasm', translate: true, translationDevice: 'auto', display: 'dual' };
     assert.equal(translationModel(settings).id, id);
     const gpu = gpuTranslationModel(settings);
     assert.deepEqual(selectedModels(settings).map(model => model.id), ['sensevoice', 'ort', id + '-webgpu', id]);
@@ -22,6 +22,12 @@ test('each of the three translation languages selects just its direct Chinese mo
     assert.deepEqual(selectedModels({ ...settings, translationDevice: 'wasm' }).map(model => model.id), ['sensevoice', 'ort', id]);
     assert.ok(asrErrorRates[language].sensevoice < asrErrorRates[language].whisper);
   }
+});
+
+test('automatic SenseVoice offers GPU weights and a separately installed CPU fallback', () => {
+  const settings = { language: 'ja', asr: 'sensevoice', asrDevice: 'auto', translate: false, display: 'original' };
+  assert.deepEqual(selectedModels(settings).map(model => model.id), ['sensevoice-webgpu', 'ort', 'sensevoice']);
+  assert.deepEqual(selectedModels({ ...settings, asrDevice: 'wasm' }).map(model => model.id), ['sensevoice']);
 });
 
 test('original-only settings do not install any translation model', () => {

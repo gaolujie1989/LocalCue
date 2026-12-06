@@ -17,6 +17,10 @@ function initializeOrt(model: Model) {
     // Transformers.js checks local tokenizer metadata before it applies the pinned revision.
     if (asset.key.startsWith(root)) entries.set(localModelPath + model.id + '/' + asset.key.slice(root.length), asset.key);
   }
+  return initializeOrtRuntime();
+}
+
+export function initializeOrtRuntime() {
   return initialization ??= configureOrt();
 }
 
@@ -49,7 +53,7 @@ async function configureOrt() {
 
 const options = { dtype: 'q8', device: 'wasm', local_files_only: true } as const;
 
-export async function loadAsr(settings: Settings): Promise<Transcribe> {
+export async function loadCpuAsr(settings: Settings): Promise<Transcribe> {
   if (settings.asr === 'sensevoice') {
     const [wasm, data] = await Promise.all(sense.assets.map(async asset => (await requireAsset(asset)).arrayBuffer()));
     const recognizer = await startSherpa(wasm, data, settings.language);

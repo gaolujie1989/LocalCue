@@ -4,12 +4,12 @@ LocalCue 是一个 ScriptCat 用户脚本。它从当前网页的 HTML5 播放�
 
 ## 使用
 
-从 v0.1.5 开始，英语、日语和韩语直译简体中文可使用 WebGPU。
+SenseVoice 支持 WebGPU 语音识别，英语、日语和韩语直译简体中文也可使用 WebGPU。
 
 1. 从 [最新 Release 下载 LocalCue.user.js](https://github.com/gaolujie1989/LocalCue/releases/latest/download/LocalCue.user.js)，导入 ScriptCat 后刷新 Bilibili 或 YouTube 播放页。
 2. 播放一段有旁白的 1× 视频，打开 **设置 → 检测采音**。同时看到有效 PCM 和 Worker、WASM 已启动时，当前页面的采音链路通过。检测结束后点 **停止字幕**。
-3. 在 **设置** 下载或导入识别模型、ONNX Runtime 和所选语种的 **WebGPU Q4** 翻译模型。已安装的 SenseVoice 和 CPU Q8 模型可直接复用，升级用户需要安装新版 ONNX Runtime。**翻译后端** 默认自动优先 WebGPU，CPU Q8 模型装好后可自动回退，也可手动选择 **CPU WASM**。
-4. 等模型显示 **已安装** 后点 **启动字幕**，设置面板会显示实际使用的翻译后端。切换源语言、模型或后端会重建推理会话。只看原文时可关闭翻译以节省内存和算力。
+3. 在 **设置** 下载或导入 **SenseVoice Small（WebGPU）** 和 **ONNX Runtime**。识别后端默认自动优先 WebGPU。已安装的 SenseVoice CPU 权重可用于回退，也可以把 **识别后端** 手动设为 **CPU WASM**。需要中文字幕时，再安装所选语种的翻译模型，GPU Q4 和 CPU Q8 可单独安装，已安装的 CPU Q8 权重可用于回退。
+4. 等模型显示 **已安装** 后点 **启动字幕**，设置面板会分别显示实际使用的识别与翻译后端。从 v0.1.5 升级的用户可复用已安装的 ONNX Runtime。切换源语言、模型或后端会重建推理会话。只看原文时可关闭翻译以节省内存和算力。
 
 在模型行点 **下载** 会自动写入当前站点缓存，跳过已保存且有效的文件。通过 **模型文件** 链接另行下载的文件可在同一站点手动 **导入**。
 
@@ -23,7 +23,7 @@ Bilibili 和 YouTube 优先使用主播放器。其他站点会列出可见的�
 | 普通话 | SenseVoice 或 Whisper Base | 显示原文 |
 | 粤语 | SenseVoice | 显示原文 |
 
-日语和韩语各自提供 [GPU Q4 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-gpu-v1) 和 [CPU Q8 权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)。每种语言的 Q4 权重约 300–320 MB。英语使用 Xenova 的直译模型。首次下载只请求本地推理所需的模型和运行时。读取缓存、捕获音频、转写和翻译均在本地完成。语音识别使用 CPU WASM。浏览器可能限制读取加密媒体和跨域音轨，也可能限制 Blob Worker、AudioWorklet 或 WebGPU。**检测采音** 会显示 Worker 能否创建 WebGPU 设备。识别时只将完整语段交给推理 Worker，积压时优先识别新语段。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
+SenseVoice [WebGPU 权重](https://huggingface.co/neavo/SenseVoiceSmall-ONNX-WebGPU-W8A32) 约 268 MB，由 neavo 从 FunAudioLLM 的原始 SenseVoiceSmall 权重导出。音频特征提取和 CTC 解码由 CPU 完成，神经网络推理交给 WebGPU。日语和韩语各自提供 [GPU Q4 翻译权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-gpu-v1) 和 [CPU Q8 翻译权重](https://github.com/gaolujie1989/LocalCue/releases/tag/translation-models-v1)，每种语言的 Q4 权重约 300–320 MB。英语使用 Xenova 的直译模型。首次下载只请求本地推理所需的模型和运行时。读取缓存、捕获音频、转写和翻译均在本地完成。浏览器可能限制读取加密媒体和跨域音轨，也可能限制 Blob Worker、AudioWorklet 或 WebGPU。**检测采音** 会显示 Worker 能否创建 WebGPU 设备。识别时只将完整语段交给推理 Worker，积压时优先识别新语段。原生全屏用播放器字幕轨显示，页面全屏用叠层显示。
 
 ## 构建与验证
 

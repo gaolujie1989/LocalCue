@@ -1,11 +1,10 @@
 import workerCode from 'inline:worker';
 import { blobScript, errorText, openCapture, type CaptureState } from './capture';
-import { recognitionModels, translationModel } from './models';
+import { translationModel } from './models';
 import { createPanel, loadSettings } from './panel';
 import { findPlayers, isAd, playerIdentity } from './players';
 import { measurePcm } from './probe';
 import { rate, type AudioChunk, type Cue, type Settings, type WorkerInput, type WorkerOutput } from './protocol';
-import { hasModel } from './storage';
 import { VoiceSegments } from './vad';
 
 const maxSegmentLag = 5;
@@ -23,7 +22,7 @@ let captureAbort: AbortController | undefined;
 let worker: Worker | undefined;
 let wasmOK = false;
 let translationError = '';
-let modelState: 'idle' | 'checking' | 'loading' | 'ready' = 'idle';
+let modelState: 'idle' | 'loading' | 'ready' = 'idle';
 let workerTimer = 0;
 let workerProblem = '';
 let captureProblem = '';
@@ -140,6 +139,7 @@ function stop(message: string) {
   releaseCapture();
   releaseWorker();
   panel.setActive(false);
+  panel.setAsrInfo('');
   panel.setGpuInfo('');
   panel.message(message);
 }
@@ -198,6 +198,8 @@ function ensureWorker() {
       maybeLoad();
     } else if (data.type === 'gpu') {
       panel.setGpuInfo(data.available ? 'WebGPU 可创建 GPU 设备。' : 'WebGPU 无法创建 GPU 设备。');
+    } else if (data.type === 'asr-backend') {
+      panel.setAsrInfo(data.message);
     } else if (data.type === 'translation-backend') {
       parallelTranslation = data.parallel;
       panel.setGpuInfo(data.message);
@@ -261,20 +263,9 @@ function sendNext() {
 
 function maybeLoad() {
   if (mode !== 'subtitles' || !wasmOK || !lastSound || modelState !== 'idle') return;
-  modelState = 'checking';
-  const current = worker;
-  const models = recognitionModels(settings);
-  void Promise.all(models.map(hasModel)).then(available => {
-    if (worker !== current) return;
-    const missing = models.filter((_, index) => !available[index]);
-    if (missing.length) {
-      fail('请先安装 ' + missing.map(model => model.title).join('、') + '。');
-      return;
-    }
-    modelState = 'loading';
-    panel.message('正在从本机缓存加载模型。');
-    tell({ type: 'load', settings });
-  }).catch(error => { if (worker === current) fail('读取模型缓存失败。' + errorText(error)); });
+  modelState = 'loading';
+  panel.message('正在从本机缓存加载模型。');
+  tell({ type: 'load', settings });
 }
 
 function samples(video: HTMLVideoElement, pcm: Float32Array) {
@@ -362,6 +353,7 @@ function start(action: 'probe' | 'subtitles') {
   if (action === 'probe') panel.showSettings();
   panel.setActive(true);
   panel.setMeter('');
+  panel.setAsrInfo('');
   panel.setGpuInfo(action === 'probe' ? '正在检测 WebGPU' : '');
   try {
     ensureWorker();
@@ -372,7 +364,7 @@ function start(action: 'probe' | 'subtitles') {
 }
 
 function onSettings(next: Settings) {
-  const modelsChanged = next.asr !== settings.asr || next.language !== settings.language ||
+  const modelsChanged = next.asr !== settings.asr || next.asrDevice !== settings.asrDevice || next.language !== settings.language ||
     next.translate !== settings.translate || next.translationDevice !== settings.translationDevice;
   settings = next;
   if (modelsChanged && mode === 'subtitles') start('subtitles');

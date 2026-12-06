@@ -15,7 +15,9 @@ declare module 'inline:sherpa' {
   }
   export function startSherpa(wasm: ArrayBuffer, data: ArrayBuffer, language: string): Promise<Recognizer>;
 }
-declare module 'inline:translation-worker' {
-  const source: string;
-  export default source;
+declare module 'localcue-fft' {
+  export class FFT {
+    constructor(size: number);
+    realTransform(output: Float64Array, input: Float32Array): void;
+  }
 }

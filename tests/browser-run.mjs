@@ -17,18 +17,24 @@ const remote = youtube || bilibili;
 const language = process.env.LOCALCUE_TEST_LANGUAGE || 'en';
 const webgpu = process.argv.includes('--webgpu');
 const fallback = process.argv.includes('--webgpu-fallback');
+const gpuAsr = process.argv.includes('--gpu-asr');
+const asrFallback = process.argv.includes('--gpu-asr-fallback');
 const settings = {
-  language, asr: process.argv.includes('--whisper') ? 'whisper' : 'sensevoice', translate: true,
+  language, asr: process.argv.includes('--whisper') ? 'whisper' : 'sensevoice', asrDevice: gpuAsr || asrFallback ? 'auto' : 'wasm',
+  translate: !process.argv.includes('--original'),
   translationDevice: webgpu || fallback ? 'auto' : 'wasm', display: 'dual',
 };
 const cpu = modelCatalog.translationModel(settings);
 const gpu = modelCatalog.gpuTranslationModel(settings);
-const testModels = weightsPath ? modelCatalog.selectedModels(settings).filter(model => !webgpu || model !== cpu) : [];
+const testModels = weightsPath ? modelCatalog.selectedModels(settings)
+  .filter(model => (!webgpu || model !== cpu) && (!gpuAsr || model !== modelCatalog.sense)) : [];
 const files = new Map();
 for (const model of testModels) {
   for (const asset of model.assets) {
     const path = model === modelCatalog.ort
       ? resolve('node_modules/onnxruntime-web/dist', asset.name)
+      : model === modelCatalog.gpuSense
+      ? resolve(process.env.LOCALCUE_SENSE_GPU_WEIGHTS, asset.name)
       : model.id.startsWith('shun89/')
       ? model === gpu && asset.name.endsWith('_q4.onnx')
         ? resolve(process.env.LOCALCUE_GPU_WEIGHTS, 'translation-gpu-v1', asset.name)
@@ -63,7 +69,7 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   ignoreDefaultArgs: ['--mute-audio'],
-  args: ['--autoplay-policy=no-user-gesture-required', ...(webgpu || fallback
+  args: ['--autoplay-policy=no-user-gesture-required', ...(webgpu || fallback || gpuAsr || asrFallback
     ? ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader']
     : [])],
   proxy: remote && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,
@@ -146,30 +152,39 @@ try {
     });
     await context.setOffline(true);
     await panel.getByRole('button', { name: '启动字幕', exact: true }).click();
-    await page.waitForFunction(() => /本地双语字幕运行中|LocalCue 无法继续运行|翻译已停止|缺少/.test(document.querySelector('#localcue')?.shadowRoot?.querySelector('output').textContent), null, { timeout: 45000 }).catch(async error => {
+    const output = () => panel.locator('output').allTextContents();
+    await page.waitForFunction(() => /本地(?:双语|原文)字幕运行中|LocalCue 无法继续运行|翻译已停止|缺少/.test(document.querySelector('#localcue')?.shadowRoot?.querySelector('output').textContent), null, { timeout: 75000 }).catch(async error => {
       throw new Error((await panel.locator('output').allTextContents()).join(' | '), { cause: error });
     });
-    assert.match((await panel.locator('output').allTextContents()).join(' | '), /本地双语字幕运行中/);
-    const backend = webgpu ? /翻译使用 WebGPU（Q4）/ : /翻译使用 CPU WASM（Q8）/;
-    await panel.getByText(backend).waitFor();
-    if (fallback) await panel.getByText(/WebGPU 初始化失败，已回退/).waitFor();
+    assert.match((await output()).join(' | '), settings.translate ? /本地双语字幕运行中/ : /本地原文字幕运行中/);
+    const asrStatus = gpuAsr ? 'SenseVoice 使用 WebGPU。' : asrFallback
+      ? 'SenseVoice 使用 CPU WASM。WebGPU 初始化失败，已回退。' : settings.asr === 'whisper'
+      ? 'Whisper 使用 CPU WASM。' : 'SenseVoice 使用 CPU WASM。';
+    await panel.getByText(asrStatus, { exact: true }).waitFor();
+    if (settings.translate) {
+      const backend = webgpu ? /翻译使用 WebGPU（Q4）/ : /翻译使用 CPU WASM（Q8）/;
+      await panel.getByText(backend).waitFor();
+      if (fallback) await panel.getByText(/翻译使用 CPU WASM.*WebGPU 初始化失败，已回退/).waitFor();
+    }
+    if (gpuAsr || asrFallback) await page.locator('video').evaluate(video => { video.currentTime = 0; });
     const original = panel.locator('.captions span').first();
     const translation = panel.locator('.captions span').last();
     await original.waitFor({ state: 'visible', timeout: 50000 }).catch(async error => {
       throw new Error((await panel.locator('output').allTextContents()).join(' | '), { cause: error });
     });
-    await translation.waitFor({ state: 'visible', timeout: 28000 });
-    const [en, zh] = await Promise.all([original.textContent(), translation.textContent()]);
+    if (settings.translate) await translation.waitFor({ state: 'visible', timeout: 28000 });
+    const en = await original.textContent();
+    const zh = await translation.textContent();
     const expected = { en: /ask|country|fellow/i, ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u, ko: /[\p{Script=Hangul}]/u };
     assert.match(en, expected[language]);
-    assert.match(zh, /[\p{Script=Han}]/u);
-    console.log(webgpu ? 'WebGPU' : fallback ? 'WebGPU → CPU fallback' : 'CPU WASM', settings.asr, en, '/', zh);
+    if (settings.translate) assert.match(zh, /[\p{Script=Han}]/u);
+    console.log(asrStatus, en, '/', zh);
     await page.locator('video').evaluate(video => { video.currentTime = 0; });
     await panel.locator('.captions').waitFor({ state: 'hidden', timeout: 2500 });
     await page.locator('video').evaluate(video => video.pause());
     await panel.getByText('视频已暂停。').waitFor();
     await page.locator('video').evaluate(video => video.play());
-    await translation.waitFor({ state: 'visible', timeout: 50000 });
+    await (settings.translate ? translation : original).waitFor({ state: 'visible', timeout: 50000 });
     assert.deepEqual(blocked, []);
     console.log('Offline inference, cue reset on seek, and pause/resume passed with zero external requests.');
   }

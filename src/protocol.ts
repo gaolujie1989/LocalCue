@@ -5,13 +5,14 @@ export const rate = 16_000;
 export type Language = 'en' | 'zh' | 'yue' | 'ja' | 'ko' | 'de';
 export type Asr = 'sensevoice' | 'whisper';
 export type Display = 'dual' | 'original' | 'translated';
-export type TranslationDevice = 'auto' | 'wasm';
+export type InferenceDevice = 'auto' | 'wasm';
 
 export interface Settings {
   language: Language;
   asr: Asr;
+  asrDevice: InferenceDevice;
   translate: boolean;
-  translationDevice: TranslationDevice;
+  translationDevice: InferenceDevice;
   display: Display;
 }
 
@@ -38,12 +39,15 @@ export type WorkerInput =
 export type WorkerOutput =
   | { type: 'wasm' | 'ready' }
   | { type: 'gpu'; available: boolean }
+  | { type: 'asr-backend'; message: string }
   | { type: 'translation-backend'; message: string; parallel: boolean }
   | { type: 'error' | 'translation-error'; message: string }
   | { type: 'asr-result'; generation: number; cue?: Cue }
   | { type: 'translation-result'; generation: number; cue?: Cue; error?: string };
 
-export type TranslationWorkerInput =
-  | { type: 'load'; model: Model; prefix: string; device: 'webgpu' | 'wasm' }
-  | { type: 'translate'; text: string };
-export type TranslationWorkerOutput = { text: string } | { error: string };
+export type InferenceWorkerInput =
+  | { type: 'load-translation'; model: Model; prefix: string; device: 'webgpu' | 'wasm' }
+  | { type: 'load-sensevoice'; language: Language }
+  | { type: 'translate'; text: string }
+  | { type: 'transcribe'; pcm: Float32Array };
+export type InferenceWorkerOutput = { text: string } | { error: string };

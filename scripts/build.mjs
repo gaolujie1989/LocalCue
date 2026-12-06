@@ -102,7 +102,10 @@ const ortGlue = ortUpstream.replace(ortExport, `
 
 const workerOptions = {
   format: 'esm',
-  alias: { '@huggingface/transformers': transformerPath },
+  alias: {
+    '@huggingface/transformers': transformerPath,
+    'localcue-fft': fileURLToPath(new URL('../node_modules/@huggingface/transformers/src/utils/maths.js', import.meta.url)),
+  },
 };
 const browserOnly = {
   name: 'browser-only',
@@ -112,9 +115,9 @@ const browserOnly = {
   },
 };
 const engineSources = { sherpa, 'ort-glue': ortGlue };
-const translationWorker = await bundle('src/translation-worker.ts', { ...workerOptions, plugins: [inline(engineSources), browserOnly] });
+const inferenceWorker = await bundle('src/inference-worker.ts', { ...workerOptions, plugins: [inline(engineSources), browserOnly] });
 const worker = await bundle('src/worker.ts', {
-  ...workerOptions, plugins: [inline({ ...engineSources, 'translation-worker': translationWorker }), browserOnly],
+  ...workerOptions, plugins: [inline({ ...engineSources, 'inference-worker': inferenceWorker }), browserOnly],
 });
 
 const releaseAssets = 'https://github.com/gaolujie1989/LocalCue/releases/latest/download/';
